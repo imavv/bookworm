@@ -1,8 +1,39 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Mic, Plus, Search, Moon, Sun, Edit2, Trash2, Sparkles, Loader2, Download, LogIn, LogOut, User, Cloud, CloudOff, Menu, X, WifiOff } from 'lucide-react';
+import { Mic, Plus, Search, Moon, Sun, Edit2, Trash2, Sparkles, Loader2, Download, LogIn, LogOut, User, Cloud, CloudOff, Menu, X, WifiOff, Globe, Clock, MapPin } from 'lucide-react';
+import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { initLLM, generateSummary, generateTitle, isModelLoaded, isModelLoading } from './llmService';
 import { AuthProvider, useAuth } from './AuthContext';
 import { dataService, migrateLocalToCloud } from './dataService';
+
+// Fix Leaflet's default marker icons (paths break under webpack/CRA)
+delete L.Icon.Default.prototype._getIconUrl;
+L.Icon.Default.mergeOptions({
+  iconRetinaUrl: require('leaflet/dist/images/marker-icon-2x.png'),
+  iconUrl: require('leaflet/dist/images/marker-icon.png'),
+  shadowUrl: require('leaflet/dist/images/marker-shadow.png'),
+});
+
+// Imperatively fly the map to a target [lat, lng] whenever it changes
+function MapFlyTo({ target, zoom = 13 }) {
+  const map = useMap();
+  useEffect(() => {
+    if (target) {
+      map.flyTo(target, zoom, { duration: 1.2 });
+    }
+  }, [target, zoom, map]);
+  return null;
+}
+
+// Format a timeline event's date from its parts (handles BC via negative year)
+const formatEventDate = (year, month, day) => {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const yearLabel = year < 0 ? `${Math.abs(year)} BC` : `${year}`;
+  if (month && day) return `${day} ${months[month - 1]} ${yearLabel}`;
+  if (month) return `${months[month - 1]} ${yearLabel}`;
+  return yearLabel;
+};
 
 function AppContent() {
   const { user, loading: authLoading, signInWithGoogle, signOut, isConfigured } = useAuth();
@@ -18,7 +49,26 @@ function AppContent() {
   const [editingBook, setEditingBook] = useState(null);
   const [editBookTitle, setEditBookTitle] = useState('');
   const [editBookAuthor, setEditBookAuthor] = useState('');
-  const [activeTab, setActiveTab] = useState('voice'); // 'voice', 'type'
+  const [activeTab, setActiveTab] = useState('voice'); // 'voice', 'type', 'visualize'
+
+  // Visualize: Locations (map)
+  const [locations, setLocations] = useState([]);
+  const [locationsLoading, setLocationsLoading] = useState(false);
+  const [showLocationSearch, setShowLocationSearch] = useState(false);
+  const [locationQuery, setLocationQuery] = useState('');
+  const [locationResults, setLocationResults] = useState([]);
+  const [isGeocoding, setIsGeocoding] = useState(false);
+  const [pendingLocation, setPendingLocation] = useState(null); // { lat, lng, name, description }
+  const [flyTarget, setFlyTarget] = useState(null);
+  const [isSavingLocation, setIsSavingLocation] = useState(false);
+  const geocodeTimer = useRef(null);
+
+  // Visualize: Timeline
+  const [timelineEvents, setTimelineEvents] = useState([]);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [showEventForm, setShowEventForm] = useState(false);
+  const [eventForm, setEventForm] = useState({ year: '', month: '', day: '', name: '', description: '' });
+  const [isSavingEvent, setIsSavingEvent] = useState(false);
 
   // Voice detail view
   const [currentVoiceEntryId, setCurrentVoiceEntryId] = useState(null);
@@ -214,6 +264,143 @@ function AppContent() {
     setCurrentBook(book);
     setCurrentView('book');
     setActiveTab('voice');
+  };
+
+  // ---- Visualize: Locations (map) ----
+  const loadLocations = async () => {
+    if (!currentBook) return;
+    setLocationsLoading(true);
+    const data = await dataService.getLocations(currentBook.id, user?.id);
+    setLocations(data);
+    setLocationsLoading(false);
+    // Zoom to the most recently created pin (last in the ascending list)
+    if (data.length > 0) {
+      const last = data[data.length - 1];
+      setFlyTarget([last.lat, last.lng]);
+    }
+  };
+
+  const openMapView = async () => {
+    setShowLocationSearch(false);
+    setLocationQuery('');
+    setLocationResults([]);
+    setPendingLocation(null);
+    setFlyTarget(null);
+    setCurrentView('mapView');
+    await loadLocations();
+  };
+
+  // Debounced geocoding search via OpenStreetMap Nominatim (free, no key)
+  const handleLocationQueryChange = (value) => {
+    setLocationQuery(value);
+    if (geocodeTimer.current) clearTimeout(geocodeTimer.current);
+    if (!value.trim()) {
+      setLocationResults([]);
+      setIsGeocoding(false);
+      return;
+    }
+    setIsGeocoding(true);
+    geocodeTimer.current = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(value)}`,
+          { headers: { 'Accept-Language': 'en' } }
+        );
+        const json = await res.json();
+        setLocationResults(json || []);
+      } catch (err) {
+        console.error('Geocoding error:', err);
+        setLocationResults([]);
+      } finally {
+        setIsGeocoding(false);
+      }
+    }, 450);
+  };
+
+  const chooseLocationResult = (result) => {
+    // Short name = first comma-separated part of the display name
+    const shortName = (result.display_name || '').split(',')[0].trim();
+    setPendingLocation({
+      lat: parseFloat(result.lat),
+      lng: parseFloat(result.lon),
+      name: shortName,
+      description: ''
+    });
+    setLocationResults([]);
+    setLocationQuery('');
+    setShowLocationSearch(false);
+  };
+
+  const saveLocation = async () => {
+    if (!pendingLocation || !pendingLocation.name.trim()) return;
+    setIsSavingLocation(true);
+    const saved = await dataService.addLocation(
+      currentBook.id,
+      {
+        lat: pendingLocation.lat,
+        lng: pendingLocation.lng,
+        name: pendingLocation.name.trim(),
+        description: pendingLocation.description.trim()
+      },
+      user?.id
+    );
+    setIsSavingLocation(false);
+    if (saved) {
+      setLocations(prev => [...prev, saved]);
+      setFlyTarget([saved.lat, saved.lng]);
+    }
+    setPendingLocation(null);
+  };
+
+  const deleteLocation = async (locationId) => {
+    await dataService.deleteLocation(locationId, user?.id);
+    setLocations(prev => prev.filter(l => l.id !== locationId));
+  };
+
+  // ---- Visualize: Timeline ----
+  const loadTimelineEvents = async () => {
+    if (!currentBook) return;
+    setTimelineLoading(true);
+    const data = await dataService.getTimelineEvents(currentBook.id, user?.id);
+    setTimelineEvents(data);
+    setTimelineLoading(false);
+  };
+
+  const openTimelineView = async () => {
+    setShowEventForm(false);
+    setEventForm({ year: '', month: '', day: '', name: '', description: '' });
+    setCurrentView('timelineView');
+    await loadTimelineEvents();
+  };
+
+  const saveTimelineEvent = async () => {
+    const year = parseInt(eventForm.year, 10);
+    if (Number.isNaN(year) || !eventForm.name.trim()) return;
+    const month = eventForm.month ? parseInt(eventForm.month, 10) : null;
+    const day = eventForm.day ? parseInt(eventForm.day, 10) : null;
+    setIsSavingEvent(true);
+    const saved = await dataService.addTimelineEvent(
+      currentBook.id,
+      { year, month, day, name: eventForm.name.trim(), description: eventForm.description.trim() },
+      user?.id
+    );
+    setIsSavingEvent(false);
+    if (saved) {
+      // Re-sort chronologically (oldest first) after inserting
+      setTimelineEvents(prev => [...prev, saved].sort((a, b) =>
+        (a.year - b.year) ||
+        ((a.month ?? 0) - (b.month ?? 0)) ||
+        ((a.day ?? 0) - (b.day ?? 0)) ||
+        (a.timestamp - b.timestamp)
+      ));
+    }
+    setShowEventForm(false);
+    setEventForm({ year: '', month: '', day: '', name: '', description: '' });
+  };
+
+  const deleteTimelineEvent = async (eventId) => {
+    await dataService.deleteTimelineEvent(eventId, user?.id);
+    setTimelineEvents(prev => prev.filter(e => e.id !== eventId));
   };
 
   const openEditBook = (book, e) => {
@@ -1489,6 +1676,324 @@ function AppContent() {
     );
   }
 
+  // Map View (Locations)
+  if (currentView === 'mapView') {
+    return (
+      <div className={`h-screen ${theme} transition-colors flex flex-col`}>
+        <OfflineBanner />
+        {/* Header */}
+        <div className={`flex items-center gap-4 px-4 py-3 border-b ${borderColor} z-[1000]`}>
+          <button
+            onClick={() => setCurrentView('book')}
+            className={`px-4 py-2 rounded-lg border ${borderColor}`}
+          >
+            ← Back
+          </button>
+          <div className="flex-1">
+            <h1 className="text-xl font-bold flex items-center gap-2">
+              <Globe size={20} /> Locations
+            </h1>
+            <p className="text-xs opacity-70">{currentBook.title}</p>
+          </div>
+        </div>
+
+        {/* Map */}
+        <div className="flex-1 relative min-h-0">
+          {locationsLoading && (
+            <div className="absolute inset-0 flex items-center justify-center z-[500] pointer-events-none">
+              <Loader2 size={28} className="animate-spin text-blue-500" />
+            </div>
+          )}
+          <MapContainer
+            center={[20, 0]}
+            zoom={2}
+            scrollWheelZoom={true}
+            style={{ height: '100%', width: '100%' }}
+          >
+            <TileLayer
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            />
+            <MapFlyTo target={flyTarget} />
+            {locations.map(loc => (
+              <Marker key={loc.id} position={[loc.lat, loc.lng]}>
+                <Popup>
+                  <div className="min-w-[160px]">
+                    <p className="font-semibold text-gray-900">{loc.name}</p>
+                    {loc.description && (
+                      <p className="text-sm text-gray-700 mt-1">{loc.description}</p>
+                    )}
+                    <button
+                      onClick={() => deleteLocation(loc.id)}
+                      className="mt-2 text-xs text-red-600 hover:text-red-700 flex items-center gap-1"
+                    >
+                      <Trash2 size={12} /> Delete pin
+                    </button>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+          </MapContainer>
+
+          {/* Search bar overlay */}
+          {showLocationSearch && (
+            <div className="absolute top-4 left-1/2 -translate-x-1/2 w-[90%] max-w-md z-[1000]">
+              <div className={`${cardBg} border ${borderColor} rounded-lg shadow-lg overflow-hidden`}>
+                <div className="flex items-center gap-2 px-3 py-2">
+                  <Search size={18} className="opacity-50" />
+                  <input
+                    autoFocus
+                    type="text"
+                    value={locationQuery}
+                    onChange={(e) => handleLocationQueryChange(e.target.value)}
+                    placeholder="Search for a place..."
+                    className={`flex-1 bg-transparent outline-none ${darkMode ? 'text-gray-100 placeholder-gray-400' : 'text-gray-900'}`}
+                  />
+                  {isGeocoding && <Loader2 size={16} className="animate-spin opacity-60" />}
+                  <button onClick={() => { setShowLocationSearch(false); setLocationQuery(''); setLocationResults([]); }}>
+                    <X size={18} className="opacity-60 hover:opacity-100" />
+                  </button>
+                </div>
+                {locationResults.length > 0 && (
+                  <div className={`border-t ${borderColor} max-h-64 overflow-y-auto`}>
+                    {locationResults.map(r => (
+                      <button
+                        key={r.place_id}
+                        onClick={() => chooseLocationResult(r)}
+                        className={`w-full text-left px-3 py-2 text-sm hover:bg-blue-500 hover:text-white transition-colors flex items-start gap-2 border-t ${borderColor} first:border-t-0`}
+                      >
+                        <MapPin size={16} className="mt-0.5 flex-shrink-0" />
+                        <span>{r.display_name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Add button */}
+          {!showLocationSearch && !pendingLocation && (
+            <button
+              onClick={() => setShowLocationSearch(true)}
+              className={`absolute bottom-6 right-6 z-[1000] ${buttonBg} text-white w-14 h-14 rounded-full shadow-lg flex items-center justify-center`}
+              aria-label="Add location"
+            >
+              <Plus size={28} />
+            </button>
+          )}
+        </div>
+
+        {/* Name + description prompt after choosing a location */}
+        {pendingLocation && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-[1100]">
+            <div className={`${cardBg} rounded-lg p-6 w-full max-w-md`}>
+              <div className="flex items-center gap-3 mb-4">
+                <MapPin size={22} className="text-blue-500" />
+                <h2 className="text-xl font-semibold">Save location</h2>
+              </div>
+              <label className="block text-sm opacity-70 mb-1">Location name</label>
+              <input
+                type="text"
+                value={pendingLocation.name}
+                onChange={(e) => setPendingLocation({ ...pendingLocation, name: e.target.value })}
+                className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-4`}
+                placeholder="e.g. Denain"
+              />
+              <label className="block text-sm opacity-70 mb-1">Short description</label>
+              <textarea
+                value={pendingLocation.description}
+                onChange={(e) => setPendingLocation({ ...pendingLocation, description: e.target.value })}
+                rows={3}
+                className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-4 resize-none`}
+                placeholder="Why is this place notable?"
+              />
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setPendingLocation(null)}
+                  className={`flex-1 px-4 py-3 rounded-lg border ${borderColor}`}
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={saveLocation}
+                  disabled={!pendingLocation.name.trim() || isSavingLocation}
+                  className={`flex-1 ${buttonBg} text-white px-4 py-3 rounded-lg flex items-center justify-center gap-2 ${(!pendingLocation.name.trim() || isSavingLocation) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                >
+                  {isSavingLocation ? <Loader2 size={20} className="animate-spin" /> : 'Save'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Timeline View
+  if (currentView === 'timelineView') {
+    return (
+      <div className={`min-h-screen ${theme} transition-colors`}>
+        <OfflineBanner />
+        <div className="max-w-4xl mx-auto p-6">
+          {/* Header */}
+          <div className="flex items-center gap-4 mb-6">
+            <button
+              onClick={() => setCurrentView('book')}
+              className={`px-4 py-2 rounded-lg border ${borderColor}`}
+            >
+              ← Back
+            </button>
+            <div className="flex-1">
+              <h1 className="text-2xl font-bold flex items-center gap-2">
+                <Clock size={22} /> Timeline
+              </h1>
+              <p className="text-sm opacity-70">{currentBook.title}</p>
+            </div>
+          </div>
+
+          {timelineLoading ? (
+            <div className="flex items-center justify-center py-16">
+              <Loader2 size={28} className="animate-spin text-blue-500" />
+            </div>
+          ) : timelineEvents.length === 0 ? (
+            <div className="text-center py-12 opacity-60">
+              <p>No events yet. Click the + button to add one!</p>
+            </div>
+          ) : (
+            <div className="relative pl-8 mb-24">
+              {/* Vertical dotted line */}
+              <div
+                className="absolute left-[7px] top-2 bottom-2 border-l-2 border-dotted"
+                style={{ borderColor: darkMode ? '#4b5563' : '#d1d5db' }}
+              />
+              <div className="space-y-8">
+                {timelineEvents.map(ev => (
+                  <div key={ev.id} className="relative group">
+                    {/* Dot */}
+                    <div className={`absolute -left-[27px] top-1.5 w-4 h-4 rounded-full border-2 ${darkMode ? 'border-blue-400 bg-gray-900' : 'border-blue-500 bg-gray-50'}`} />
+                    <p className="text-blue-500 text-lg font-bold leading-tight">
+                      {formatEventDate(ev.year, ev.month, ev.day)}
+                    </p>
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-semibold mt-1">{ev.name}</p>
+                      <button
+                        onClick={() => deleteTimelineEvent(ev.id)}
+                        className="p-1.5 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-500 hover:text-white flex-shrink-0"
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </div>
+                    {ev.description && (
+                      <p className="text-sm opacity-70 mt-1">{ev.description}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Add Event Button */}
+        <div className="fixed bottom-6 left-0 right-0 px-6 z-10">
+          <div className="max-w-4xl mx-auto">
+            <button
+              onClick={() => setShowEventForm(true)}
+              className={`w-full ${buttonBg} text-white py-4 rounded-lg flex items-center justify-center gap-2 shadow-lg`}
+            >
+              <Plus size={24} />
+              Add Event
+            </button>
+          </div>
+        </div>
+
+        {/* Add Event Modal */}
+        {showEventForm && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+            <div className={`${cardBg} rounded-lg p-6 w-full max-w-md`}>
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-xl font-semibold flex items-center gap-2">
+                  <Clock size={22} className="text-blue-500" /> Add event
+                </h2>
+                <button onClick={() => setShowEventForm(false)}>
+                  <X size={20} className="opacity-60 hover:opacity-100" />
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-3 mb-4">
+                <div>
+                  <label className="block text-sm opacity-70 mb-1">Year *</label>
+                  <input
+                    type="number"
+                    value={eventForm.year}
+                    onChange={(e) => setEventForm({ ...eventForm, year: e.target.value })}
+                    className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg}`}
+                    placeholder="1712"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm opacity-70 mb-1">Month</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="12"
+                    value={eventForm.month}
+                    onChange={(e) => setEventForm({ ...eventForm, month: e.target.value })}
+                    className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg}`}
+                    placeholder="7"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm opacity-70 mb-1">Day</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="31"
+                    value={eventForm.day}
+                    onChange={(e) => setEventForm({ ...eventForm, day: e.target.value })}
+                    className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg}`}
+                    placeholder="24"
+                  />
+                </div>
+              </div>
+              <p className="text-xs opacity-50 -mt-2 mb-4">Use a negative year for BC (e.g. -44). Month &amp; day are optional.</p>
+              <label className="block text-sm opacity-70 mb-1">Event name *</label>
+              <input
+                type="text"
+                value={eventForm.name}
+                onChange={(e) => setEventForm({ ...eventForm, name: e.target.value })}
+                className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-4`}
+                placeholder="Battle of Denain"
+              />
+              <label className="block text-sm opacity-70 mb-1">Short description</label>
+              <textarea
+                value={eventForm.description}
+                onChange={(e) => setEventForm({ ...eventForm, description: e.target.value })}
+                rows={3}
+                className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-4 resize-none`}
+                placeholder="What happened?"
+              />
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setShowEventForm(false)}
+                  className={`flex-1 px-4 py-3 rounded-lg border ${borderColor}`}
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={saveTimelineEvent}
+                  disabled={!eventForm.year.trim() || !eventForm.name.trim() || isSavingEvent}
+                  className={`flex-1 ${buttonBg} text-white px-4 py-3 rounded-lg flex items-center justify-center gap-2 ${(!eventForm.year.trim() || !eventForm.name.trim() || isSavingEvent) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                >
+                  {isSavingEvent ? <Loader2 size={20} className="animate-spin" /> : 'Save'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // Book View
   return (
     <div className={`min-h-screen ${theme} transition-colors`}>
@@ -1529,6 +2034,16 @@ function AppContent() {
             }`}
           >
             Quick Notes
+          </button>
+          <button
+            onClick={() => setActiveTab('visualize')}
+            className={`flex-1 py-3 rounded-lg font-medium transition-colors ${
+              activeTab === 'visualize'
+                ? `${buttonBg} text-white`
+                : `${cardBg} border ${borderColor}`
+            }`}
+          >
+            Visualize
           </button>
         </div>
 
@@ -1649,6 +2164,40 @@ function AppContent() {
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Visualize Mode */}
+        {activeTab === 'visualize' && (
+          <div>
+            {!dataService.isCloudMode(user?.id) ? (
+              <div className={`${cardBg} border ${borderColor} rounded-lg p-8 text-center`}>
+                <Cloud size={40} className="mx-auto mb-4 opacity-40" />
+                <p className="font-medium mb-1">Sign in to use Visualize</p>
+                <p className="text-sm opacity-60">
+                  Locations and timelines are stored in the cloud, so you'll need to sign in with Google first.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <button
+                  onClick={openMapView}
+                  className={`${cardBg} border ${borderColor} rounded-lg p-8 flex flex-col items-center gap-3 transition-all hover:shadow-md`}
+                >
+                  <Globe size={48} className="text-blue-500" />
+                  <span className="text-lg font-semibold">Locations</span>
+                  <span className="text-sm opacity-60 text-center">Pin notable places on an interactive map</span>
+                </button>
+                <button
+                  onClick={openTimelineView}
+                  className={`${cardBg} border ${borderColor} rounded-lg p-8 flex flex-col items-center gap-3 transition-all hover:shadow-md`}
+                >
+                  <Clock size={48} className="text-blue-500" />
+                  <span className="text-lg font-semibold">Timeline</span>
+                  <span className="text-sm opacity-60 text-center">Arrange notable events chronologically</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

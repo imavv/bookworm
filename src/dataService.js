@@ -345,6 +345,186 @@ const deleteTypeEntryCloud = async (entryId) => {
 };
 
 // ============================================
+// Locations (Map pins) — cloud only
+// ============================================
+
+// Supabase: Get all locations for a book (oldest first)
+const getLocationsCloud = async (bookId) => {
+  if (!isSupabaseConfigured() || !bookId) return [];
+
+  const { data, error } = await supabase
+    .from('locations')
+    .select('*')
+    .eq('book_id', bookId)
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    console.error('Error fetching locations:', error);
+    return [];
+  }
+
+  return (data || []).map(l => ({
+    id: l.id,
+    lat: l.lat,
+    lng: l.lng,
+    name: l.name,
+    description: l.description,
+    timestamp: new Date(l.created_at).getTime()
+  }));
+};
+
+// Supabase: Add a location
+const addLocationCloud = async (bookId, location) => {
+  if (!isSupabaseConfigured() || !bookId) return null;
+
+  const { data, error } = await supabase
+    .from('locations')
+    .insert({
+      book_id: bookId,
+      lat: location.lat,
+      lng: location.lng,
+      name: location.name,
+      description: location.description || null
+    })
+    .select()
+    .single();
+
+  if (error) {
+    console.error('Error adding location:', error);
+    return null;
+  }
+
+  await updateBookTimestampCloud(bookId);
+
+  return {
+    id: data.id,
+    lat: data.lat,
+    lng: data.lng,
+    name: data.name,
+    description: data.description,
+    timestamp: new Date(data.created_at).getTime()
+  };
+};
+
+// Supabase: Delete a location
+const deleteLocationCloud = async (locationId) => {
+  if (!isSupabaseConfigured()) return;
+
+  const { data: loc } = await supabase
+    .from('locations')
+    .select('book_id')
+    .eq('id', locationId)
+    .single();
+
+  const { error } = await supabase
+    .from('locations')
+    .delete()
+    .eq('id', locationId);
+
+  if (error) {
+    console.error('Error deleting location:', error);
+    return;
+  }
+
+  if (loc?.book_id) {
+    await updateBookTimestampCloud(loc.book_id);
+  }
+};
+
+// ============================================
+// Timeline events — cloud only
+// ============================================
+
+// Supabase: Get all timeline events for a book (chronological: oldest first)
+const getTimelineEventsCloud = async (bookId) => {
+  if (!isSupabaseConfigured() || !bookId) return [];
+
+  const { data, error } = await supabase
+    .from('timeline_events')
+    .select('*')
+    .eq('book_id', bookId)
+    .order('year', { ascending: true })
+    .order('month', { ascending: true, nullsFirst: true })
+    .order('day', { ascending: true, nullsFirst: true })
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    console.error('Error fetching timeline events:', error);
+    return [];
+  }
+
+  return (data || []).map(e => ({
+    id: e.id,
+    year: e.year,
+    month: e.month,
+    day: e.day,
+    name: e.name,
+    description: e.description,
+    timestamp: new Date(e.created_at).getTime()
+  }));
+};
+
+// Supabase: Add a timeline event
+const addTimelineEventCloud = async (bookId, event) => {
+  if (!isSupabaseConfigured() || !bookId) return null;
+
+  const { data, error } = await supabase
+    .from('timeline_events')
+    .insert({
+      book_id: bookId,
+      year: event.year,
+      month: event.month ?? null,
+      day: event.day ?? null,
+      name: event.name,
+      description: event.description || null
+    })
+    .select()
+    .single();
+
+  if (error) {
+    console.error('Error adding timeline event:', error);
+    return null;
+  }
+
+  await updateBookTimestampCloud(bookId);
+
+  return {
+    id: data.id,
+    year: data.year,
+    month: data.month,
+    day: data.day,
+    name: data.name,
+    description: data.description,
+    timestamp: new Date(data.created_at).getTime()
+  };
+};
+
+// Supabase: Delete a timeline event
+const deleteTimelineEventCloud = async (eventId) => {
+  if (!isSupabaseConfigured()) return;
+
+  const { data: ev } = await supabase
+    .from('timeline_events')
+    .select('book_id')
+    .eq('id', eventId)
+    .single();
+
+  const { error } = await supabase
+    .from('timeline_events')
+    .delete()
+    .eq('id', eventId);
+
+  if (error) {
+    console.error('Error deleting timeline event:', error);
+    return;
+  }
+
+  if (ev?.book_id) {
+    await updateBookTimestampCloud(ev.book_id);
+  }
+};
+
+// ============================================
 // Migration Function
 // ============================================
 
@@ -539,6 +719,44 @@ export const dataService = {
       await deleteTypeEntryCloud(entryId);
     }
     // Local mode handled in App.js via saveBook
+  },
+
+  // --- Locations (cloud only) ---
+  getLocations: async (bookId, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      return getLocationsCloud(bookId);
+    }
+    return [];
+  },
+  addLocation: async (bookId, location, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      return addLocationCloud(bookId, location);
+    }
+    return null;
+  },
+  deleteLocation: async (locationId, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      await deleteLocationCloud(locationId);
+    }
+  },
+
+  // --- Timeline events (cloud only) ---
+  getTimelineEvents: async (bookId, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      return getTimelineEventsCloud(bookId);
+    }
+    return [];
+  },
+  addTimelineEvent: async (bookId, event, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      return addTimelineEventCloud(bookId, event);
+    }
+    return null;
+  },
+  deleteTimelineEvent: async (eventId, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      await deleteTimelineEventCloud(eventId);
+    }
   },
 
   // Check if using cloud storage
