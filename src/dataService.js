@@ -431,6 +431,37 @@ const deleteLocationCloud = async (locationId) => {
   }
 };
 
+// Supabase: Update a location's name/description
+const updateLocationCloud = async (locationId, fields) => {
+  if (!isSupabaseConfigured()) return null;
+
+  const { data, error } = await supabase
+    .from('locations')
+    .update({
+      name: fields.name,
+      description: fields.description || null
+    })
+    .eq('id', locationId)
+    .select()
+    .single();
+
+  if (error) {
+    console.error('Error updating location:', error);
+    return null;
+  }
+
+  await updateBookTimestampCloud(data.book_id);
+
+  return {
+    id: data.id,
+    lat: data.lat,
+    lng: data.lng,
+    name: data.name,
+    description: data.description,
+    timestamp: new Date(data.created_at).getTime()
+  };
+};
+
 // ============================================
 // Timeline events — cloud only
 // ============================================
@@ -522,6 +553,41 @@ const deleteTimelineEventCloud = async (eventId) => {
   if (ev?.book_id) {
     await updateBookTimestampCloud(ev.book_id);
   }
+};
+
+// Supabase: Update a timeline event
+const updateTimelineEventCloud = async (eventId, event) => {
+  if (!isSupabaseConfigured()) return null;
+
+  const { data, error } = await supabase
+    .from('timeline_events')
+    .update({
+      year: event.year,
+      month: event.month ?? null,
+      day: event.day ?? null,
+      name: event.name,
+      description: event.description || null
+    })
+    .eq('id', eventId)
+    .select()
+    .single();
+
+  if (error) {
+    console.error('Error updating timeline event:', error);
+    return null;
+  }
+
+  await updateBookTimestampCloud(data.book_id);
+
+  return {
+    id: data.id,
+    year: data.year,
+    month: data.month,
+    day: data.day,
+    name: data.name,
+    description: data.description,
+    timestamp: new Date(data.created_at).getTime()
+  };
 };
 
 // ============================================
@@ -734,6 +800,12 @@ export const dataService = {
     }
     return null;
   },
+  updateLocation: async (locationId, fields, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      return updateLocationCloud(locationId, fields);
+    }
+    return null;
+  },
   deleteLocation: async (locationId, userId) => {
     if (userId && isSupabaseConfigured()) {
       await deleteLocationCloud(locationId);
@@ -750,6 +822,12 @@ export const dataService = {
   addTimelineEvent: async (bookId, event, userId) => {
     if (userId && isSupabaseConfigured()) {
       return addTimelineEventCloud(bookId, event);
+    }
+    return null;
+  },
+  updateTimelineEvent: async (eventId, event, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      return updateTimelineEventCloud(eventId, event);
     }
     return null;
   },

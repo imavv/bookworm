@@ -35,6 +35,26 @@ const formatEventDate = (year, month, day) => {
   return yearLabel;
 };
 
+// Order events for the vertical timeline. Oldest year first, so time flows
+// top-to-bottom. Duplicate years are fully allowed — each event is its own
+// point on the line. Within a single year: dated events (those with a month)
+// sit in calendar order; events with no date are grouped together and shown
+// newest-created first, so adding a second event to a year that already has
+// one drops the new pin at the top of that year rather than the bottom.
+const sortTimelineEvents = (events) =>
+  [...events].sort((a, b) => {
+    if (a.year !== b.year) return a.year - b.year;
+    const aDated = a.month != null;
+    const bDated = b.month != null;
+    if (aDated !== bDated) return aDated ? 1 : -1; // undated events first within the year
+    if (!aDated && !bDated) return b.timestamp - a.timestamp; // newest-created first
+    return (
+      ((a.month ?? 0) - (b.month ?? 0)) ||
+      ((a.day ?? 0) - (b.day ?? 0)) ||
+      (b.timestamp - a.timestamp)
+    );
+  });
+
 function AppContent() {
   const { user, loading: authLoading, signInWithGoogle, signOut, isConfigured } = useAuth();
 
@@ -59,6 +79,7 @@ function AppContent() {
   const [locationResults, setLocationResults] = useState([]);
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [pendingLocation, setPendingLocation] = useState(null); // { lat, lng, name, description }
+  const [editingLocation, setEditingLocation] = useState(null); // { id, name, description }
   const [flyTarget, setFlyTarget] = useState(null);
   const [isSavingLocation, setIsSavingLocation] = useState(false);
   const geocodeTimer = useRef(null);
@@ -67,6 +88,7 @@ function AppContent() {
   const [timelineEvents, setTimelineEvents] = useState([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [showEventForm, setShowEventForm] = useState(false);
+  const [editingEventId, setEditingEventId] = useState(null); // null = adding, id = editing
   const [eventForm, setEventForm] = useState({ year: '', month: '', day: '', name: '', description: '' });
   const [isSavingEvent, setIsSavingEvent] = useState(false);
 
@@ -285,6 +307,7 @@ function AppContent() {
     setLocationQuery('');
     setLocationResults([]);
     setPendingLocation(null);
+    setEditingLocation(null);
     setFlyTarget(null);
     setCurrentView('mapView');
     await loadLocations();
@@ -357,20 +380,60 @@ function AppContent() {
     setLocations(prev => prev.filter(l => l.id !== locationId));
   };
 
+  const saveLocationEdit = async () => {
+    if (!editingLocation || !editingLocation.name.trim()) return;
+    setIsSavingLocation(true);
+    const updated = await dataService.updateLocation(
+      editingLocation.id,
+      { name: editingLocation.name.trim(), description: editingLocation.description.trim() },
+      user?.id
+    );
+    setIsSavingLocation(false);
+    if (updated) {
+      setLocations(prev => prev.map(l => (l.id === updated.id ? updated : l)));
+    }
+    setEditingLocation(null);
+  };
+
   // ---- Visualize: Timeline ----
   const loadTimelineEvents = async () => {
     if (!currentBook) return;
     setTimelineLoading(true);
     const data = await dataService.getTimelineEvents(currentBook.id, user?.id);
-    setTimelineEvents(data);
+    setTimelineEvents(sortTimelineEvents(data));
     setTimelineLoading(false);
   };
 
   const openTimelineView = async () => {
     setShowEventForm(false);
+    setEditingEventId(null);
     setEventForm({ year: '', month: '', day: '', name: '', description: '' });
     setCurrentView('timelineView');
     await loadTimelineEvents();
+  };
+
+  const openAddEvent = () => {
+    setEditingEventId(null);
+    setEventForm({ year: '', month: '', day: '', name: '', description: '' });
+    setShowEventForm(true);
+  };
+
+  const openEditEvent = (ev) => {
+    setEditingEventId(ev.id);
+    setEventForm({
+      year: String(ev.year),
+      month: ev.month != null ? String(ev.month) : '',
+      day: ev.day != null ? String(ev.day) : '',
+      name: ev.name,
+      description: ev.description || ''
+    });
+    setShowEventForm(true);
+  };
+
+  const closeEventForm = () => {
+    setShowEventForm(false);
+    setEditingEventId(null);
+    setEventForm({ year: '', month: '', day: '', name: '', description: '' });
   };
 
   const saveTimelineEvent = async () => {
@@ -378,24 +441,24 @@ function AppContent() {
     if (Number.isNaN(year) || !eventForm.name.trim()) return;
     const month = eventForm.month ? parseInt(eventForm.month, 10) : null;
     const day = eventForm.day ? parseInt(eventForm.day, 10) : null;
+    const fields = { year, month, day, name: eventForm.name.trim(), description: eventForm.description.trim() };
     setIsSavingEvent(true);
-    const saved = await dataService.addTimelineEvent(
-      currentBook.id,
-      { year, month, day, name: eventForm.name.trim(), description: eventForm.description.trim() },
-      user?.id
-    );
-    setIsSavingEvent(false);
-    if (saved) {
-      // Re-sort chronologically (oldest first) after inserting
-      setTimelineEvents(prev => [...prev, saved].sort((a, b) =>
-        (a.year - b.year) ||
-        ((a.month ?? 0) - (b.month ?? 0)) ||
-        ((a.day ?? 0) - (b.day ?? 0)) ||
-        (a.timestamp - b.timestamp)
-      ));
+    if (editingEventId) {
+      const updated = await dataService.updateTimelineEvent(editingEventId, fields, user?.id);
+      setIsSavingEvent(false);
+      if (updated) {
+        setTimelineEvents(prev =>
+          sortTimelineEvents(prev.map(e => (e.id === updated.id ? updated : e)))
+        );
+      }
+    } else {
+      const saved = await dataService.addTimelineEvent(currentBook.id, fields, user?.id);
+      setIsSavingEvent(false);
+      if (saved) {
+        setTimelineEvents(prev => sortTimelineEvents([...prev, saved]));
+      }
     }
-    setShowEventForm(false);
-    setEventForm({ year: '', month: '', day: '', name: '', description: '' });
+    closeEventForm();
   };
 
   const deleteTimelineEvent = async (eventId) => {
@@ -1726,12 +1789,20 @@ function AppContent() {
                     {loc.description && (
                       <p className="text-sm text-gray-700 mt-1">{loc.description}</p>
                     )}
-                    <button
-                      onClick={() => deleteLocation(loc.id)}
-                      className="mt-2 text-xs text-red-600 hover:text-red-700 flex items-center gap-1"
-                    >
-                      <Trash2 size={12} /> Delete pin
-                    </button>
+                    <div className="mt-2 flex items-center gap-3">
+                      <button
+                        onClick={() => setEditingLocation({ id: loc.id, name: loc.name, description: loc.description || '' })}
+                        className="text-xs text-blue-600 hover:text-blue-700 flex items-center gap-1"
+                      >
+                        <Edit2 size={12} /> Edit
+                      </button>
+                      <button
+                        onClick={() => deleteLocation(loc.id)}
+                        className="text-xs text-red-600 hover:text-red-700 flex items-center gap-1"
+                      >
+                        <Trash2 size={12} /> Delete pin
+                      </button>
+                    </div>
                   </div>
                 </Popup>
               </Marker>
@@ -1829,6 +1900,49 @@ function AppContent() {
             </div>
           </div>
         )}
+
+        {/* Edit an existing location */}
+        {editingLocation && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-[1100]">
+            <div className={`${cardBg} rounded-lg p-6 w-full max-w-md`}>
+              <div className="flex items-center gap-3 mb-4">
+                <MapPin size={22} className="text-blue-500" />
+                <h2 className="text-xl font-semibold">Edit location</h2>
+              </div>
+              <label className="block text-sm opacity-70 mb-1">Location name</label>
+              <input
+                type="text"
+                value={editingLocation.name}
+                onChange={(e) => setEditingLocation({ ...editingLocation, name: e.target.value })}
+                className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-4`}
+                placeholder="e.g. Denain"
+              />
+              <label className="block text-sm opacity-70 mb-1">Short description</label>
+              <textarea
+                value={editingLocation.description}
+                onChange={(e) => setEditingLocation({ ...editingLocation, description: e.target.value })}
+                rows={3}
+                className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-4 resize-none`}
+                placeholder="Why is this place notable?"
+              />
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setEditingLocation(null)}
+                  className={`flex-1 px-4 py-3 rounded-lg border ${borderColor}`}
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={saveLocationEdit}
+                  disabled={!editingLocation.name.trim() || isSavingLocation}
+                  className={`flex-1 ${buttonBg} text-white px-4 py-3 rounded-lg flex items-center justify-center gap-2 ${(!editingLocation.name.trim() || isSavingLocation) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                >
+                  {isSavingLocation ? <Loader2 size={20} className="animate-spin" /> : 'Save'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1880,12 +1994,22 @@ function AppContent() {
                     </p>
                     <div className="flex items-start justify-between gap-2">
                       <p className="font-semibold mt-1">{ev.name}</p>
-                      <button
-                        onClick={() => deleteTimelineEvent(ev.id)}
-                        className="p-1.5 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-500 hover:text-white flex-shrink-0"
-                      >
-                        <Trash2 size={16} />
-                      </button>
+                      <div className="flex items-center gap-1 flex-shrink-0">
+                        <button
+                          onClick={() => openEditEvent(ev)}
+                          className="p-1.5 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity hover:bg-blue-500 hover:text-white"
+                          aria-label="Edit event"
+                        >
+                          <Edit2 size={16} />
+                        </button>
+                        <button
+                          onClick={() => deleteTimelineEvent(ev.id)}
+                          className="p-1.5 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-500 hover:text-white"
+                          aria-label="Delete event"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
                     </div>
                     {ev.description && (
                       <p className="text-sm opacity-70 mt-1">{ev.description}</p>
@@ -1901,7 +2025,7 @@ function AppContent() {
         <div className="fixed bottom-6 left-0 right-0 px-6 z-10">
           <div className="max-w-4xl mx-auto">
             <button
-              onClick={() => setShowEventForm(true)}
+              onClick={openAddEvent}
               className={`w-full ${buttonBg} text-white py-4 rounded-lg flex items-center justify-center gap-2 shadow-lg`}
             >
               <Plus size={24} />
@@ -1916,9 +2040,9 @@ function AppContent() {
             <div className={`${cardBg} rounded-lg p-6 w-full max-w-md`}>
               <div className="flex items-center justify-between mb-4">
                 <h2 className="text-xl font-semibold flex items-center gap-2">
-                  <Clock size={22} className="text-blue-500" /> Add event
+                  <Clock size={22} className="text-blue-500" /> {editingEventId ? 'Edit event' : 'Add event'}
                 </h2>
-                <button onClick={() => setShowEventForm(false)}>
+                <button onClick={closeEventForm}>
                   <X size={20} className="opacity-60 hover:opacity-100" />
                 </button>
               </div>
@@ -1977,7 +2101,7 @@ function AppContent() {
               />
               <div className="flex gap-3">
                 <button
-                  onClick={() => setShowEventForm(false)}
+                  onClick={closeEventForm}
                   className={`flex-1 px-4 py-3 rounded-lg border ${borderColor}`}
                 >
                   Cancel
