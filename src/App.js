@@ -1679,7 +1679,10 @@ function AppContent() {
   // Map View (Locations)
   if (currentView === 'mapView') {
     return (
-      <div className={`h-screen ${theme} transition-colors flex flex-col`}>
+      <div
+        className={`${theme} transition-colors flex flex-col`}
+        style={{ height: 'calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom))' }}
+      >
         <OfflineBanner />
         {/* Header */}
         <div className={`flex items-center gap-4 px-4 py-3 border-b ${borderColor} z-[1000]`}>

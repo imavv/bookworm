@@ -134,3 +134,17 @@ New data lives in two Supabase tables, `locations` and `timeline_events`, plus s
 We didn't write a line of feature code until the ambiguous PRD questions were nailed down: *which* map provider (cost implications), *where* data lives (cloud vs local), and *how* the timeline sorts. Cheap questions up front beat expensive rewrites later. We also ran the production build (`npm run build`) as the source of truth for "does it compile," rather than trusting a hand-rolled linter command — always let the real toolchain be the judge.
 
 **Setup note for future-you:** these features need the two Supabase tables to exist. The `CREATE TABLE` + RLS SQL was provided at build time; if the tables are missing, Visualize will silently save nothing (the errors land in the browser console). Run that SQL in the Supabase dashboard before expecting pins and events to persist.
+
+---
+
+### 2026-07-24 — Map view: stop the search bar and add button falling off the edge of the screen
+
+**What changed:** The Locations map view now sizes itself to `calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom))` instead of a flat `h-screen` (100vh).
+
+**The bug (and why only the map hit it):** On an iPhone, the search bar was tucked under the notch/Dynamic Island at the top and the round blue "+" button was sliced off by the home-indicator bar at the bottom. The culprit is a subtle interaction we'd set up ourselves. Our `body` (in `index.html`) already carries `env(safe-area-inset-*)` padding so content dodges the notch and the home bar. Every other screen uses `min-h-screen`, which is happy to *grow* inside that padded body. But the map view is special: it needs a *fixed* height so the map fills exactly the space between the header and the bottom, so it used `h-screen` = a rigid 100vh.
+
+Here's the trap: 100vh is the **whole physical screen**, notch to home-bar. Drop a rigid 100vh box inside a body that's *already* been pushed down by the top inset, and the box's bottom now hangs the same distance *below* the visible area. The map's floating overlays — search bar pinned near the top, "+" pinned near the bottom — ride along and end up in the very regions iOS reserves for its own UI. Think of it like hanging a curtain cut to the full wall height, then standing the whole rail up on a plinth: the top's fine, but now the hem pools on the floor and out the door.
+
+**The fix & the tradeoff:** Subtract both insets from the height so the map box fits *between* the safe edges rather than spanning the raw screen. One line, no new markup, and the overlays (`top-4` / `bottom-6`) are automatically back inside the visible frame because they're measured from a container that now ends in the right place. Tradeoff: we hard-wire the map view to the safe-area model. That's fine — it already assumed a full-screen, app-like layout, and on desktop the insets resolve to `0` so nothing changes there.
+
+**Lesson:** `100vh` is not "the screen you can see" — on modern phones it's "the screen including the parts the OS owns." The instant you mix a fixed `vh` height with `viewport-fit=cover` + safe-area padding, do the subtraction yourself. `min-h-screen` layouts get away with ignoring this because they flex; fixed-height ones don't.
