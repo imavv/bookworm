@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Mic, Plus, Search, Moon, Sun, Edit2, Trash2, Sparkles, Loader2, Download, LogIn, LogOut, User, Cloud, CloudOff, Menu, X, WifiOff, Globe, Clock, MapPin } from 'lucide-react';
-import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { initLLM, generateSummary, generateTitle, isModelLoaded, isModelLoading } from './llmService';
@@ -55,6 +55,101 @@ const sortTimelineEvents = (events) =>
     );
   });
 
+// Fetch up to `max` photos of a place from Wikimedia Commons (free, keyless,
+// CORS-enabled via origin=*). Two passes: photos geotagged near the pin's
+// coordinates first (the actual place, like Google Maps), topped up with a
+// filename/description text search if the neighborhood is thin on photos.
+const CAROUSEL_MAX_IMAGES = 5;
+const PHOTO_FILE_RE = /\.(jpe?g|png|webp|gif)$/i;
+
+const fetchWikimediaImages = async (name, lat, lng, max = CAROUSEL_MAX_IMAGES) => {
+  const collected = [];
+  const seen = new Set();
+
+  const collect = (pages) => {
+    Object.values(pages || {}).forEach(page => {
+      if (collected.length >= max) return;
+      const info = page.imageinfo?.[0];
+      if (!info) return;
+      const title = (page.title || '').replace(/^File:/, '');
+      if (!PHOTO_FILE_RE.test(title)) return; // skip SVGs, PDFs, maps, audio
+      const url = info.thumburl || info.url;
+      if (!url || seen.has(url)) return;
+      seen.add(url);
+      collected.push({ url, title });
+    });
+  };
+
+  const commonsQuery = async (generatorParams) => {
+    const res = await fetch(
+      'https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*' +
+      '&prop=imageinfo&iiprop=url&iiurlwidth=1024' + generatorParams,
+      { headers: { Accept: 'application/json' } }
+    );
+    const json = await res.json();
+    collect(json.query?.pages);
+  };
+
+  try {
+    await commonsQuery(
+      `&generator=geosearch&ggscoord=${lat}%7C${lng}&ggsradius=10000&ggslimit=12&ggsnamespace=6`
+    );
+  } catch (err) {
+    console.error('Wikimedia geosearch error:', err);
+  }
+
+  if (collected.length < max) {
+    try {
+      await commonsQuery(
+        `&generator=search&gsrsearch=${encodeURIComponent(name)}&gsrnamespace=6&gsrlimit=12`
+      );
+    } catch (err) {
+      console.error('Wikimedia text search error:', err);
+    }
+  }
+
+  return collected.slice(0, max);
+};
+
+// Horizontally swipeable image strip (native scroll-snap — no carousel lib).
+// Each slide is 88% wide so the next photo peeks in as a swipe affordance.
+function ImageCarousel({ images, loading, darkMode }) {
+  const frame = darkMode ? 'bg-gray-800' : 'bg-gray-100';
+  if (loading) {
+    return (
+      <div className={`h-full flex items-center justify-center ${frame} rounded-xl`}>
+        <Loader2 size={26} className="animate-spin text-blue-500" />
+      </div>
+    );
+  }
+  if (!images || images.length === 0) {
+    return (
+      <div className={`h-full flex flex-col items-center justify-center gap-2 ${frame} rounded-xl opacity-60`}>
+        <MapPin size={22} />
+        <p className="text-sm">No photos found for this place</p>
+      </div>
+    );
+  }
+  return (
+    <div className="h-full flex overflow-x-auto snap-x snap-mandatory gap-2" style={{ WebkitOverflowScrolling: 'touch' }}>
+      {images.map((img, i) => (
+        <div key={img.url} className={`relative flex-shrink-0 w-[88%] h-full snap-center rounded-xl overflow-hidden ${frame}`}>
+          <img
+            src={img.url}
+            alt={img.title || 'Location photo'}
+            className="w-full h-full object-cover"
+            loading="lazy"
+            draggable={false}
+          />
+          <span className="absolute bottom-2 right-2 text-[11px] px-2 py-0.5 rounded-full bg-black bg-opacity-60 text-white">
+            {i + 1}/{images.length}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function AppContent() {
   const { user, loading: authLoading, signInWithGoogle, signOut, isConfigured } = useAuth();
 
@@ -82,6 +177,11 @@ function AppContent() {
   const [editingLocation, setEditingLocation] = useState(null); // { id, name, description }
   const [flyTarget, setFlyTarget] = useState(null);
   const [isSavingLocation, setIsSavingLocation] = useState(false);
+  const [pendingImages, setPendingImages] = useState([]); // carousel for a not-yet-saved location
+  const [pendingImagesLoading, setPendingImagesLoading] = useState(false);
+  const [viewingLocation, setViewingLocation] = useState(null); // saved pin whose sheet is open
+  const [viewingImagesLoading, setViewingImagesLoading] = useState(false);
+  const imageFetchSeq = useRef(0); // drops stale image responses if pins change quickly
   const geocodeTimer = useRef(null);
 
   // Visualize: Timeline
@@ -308,6 +408,10 @@ function AppContent() {
     setLocationResults([]);
     setPendingLocation(null);
     setEditingLocation(null);
+    setViewingLocation(null);
+    setPendingImages([]);
+    setPendingImagesLoading(false);
+    setViewingImagesLoading(false);
     setFlyTarget(null);
     setCurrentView('mapView');
     await loadLocations();
@@ -343,15 +447,24 @@ function AppContent() {
   const chooseLocationResult = (result) => {
     // Short name = first comma-separated part of the display name
     const shortName = (result.display_name || '').split(',')[0].trim();
-    setPendingLocation({
-      lat: parseFloat(result.lat),
-      lng: parseFloat(result.lon),
-      name: shortName,
-      description: ''
-    });
+    const lat = parseFloat(result.lat);
+    const lng = parseFloat(result.lon);
+    setViewingLocation(null);
+    setPendingLocation({ lat, lng, name: shortName, description: '' });
+    setFlyTarget([lat, lng]);
     setLocationResults([]);
     setLocationQuery('');
     setShowLocationSearch(false);
+    // Fetch the photo carousel for the picked place; the sequence counter
+    // discards this response if another place is picked before it lands.
+    const seq = ++imageFetchSeq.current;
+    setPendingImages([]);
+    setPendingImagesLoading(true);
+    fetchWikimediaImages(shortName, lat, lng).then(imgs => {
+      if (imageFetchSeq.current !== seq) return;
+      setPendingImages(imgs);
+      setPendingImagesLoading(false);
+    });
   };
 
   const saveLocation = async () => {
@@ -363,7 +476,8 @@ function AppContent() {
         lat: pendingLocation.lat,
         lng: pendingLocation.lng,
         name: pendingLocation.name.trim(),
-        description: pendingLocation.description.trim()
+        description: pendingLocation.description.trim(),
+        images: pendingImages
       },
       user?.id
     );
@@ -373,11 +487,36 @@ function AppContent() {
       setFlyTarget([saved.lat, saved.lng]);
     }
     setPendingLocation(null);
+    setPendingImages([]);
+  };
+
+  // Open the bottom sheet for a saved pin. Pins saved before the carousel
+  // feature have no stored images — fetch them now and backfill Supabase so
+  // the next open is instant.
+  const openSavedLocation = (loc) => {
+    if (pendingLocation) return; // don't fight the save flow
+    setViewingLocation(loc);
+    setFlyTarget([loc.lat, loc.lng]);
+    if (loc.images && loc.images.length > 0) {
+      setViewingImagesLoading(false);
+      return;
+    }
+    const seq = ++imageFetchSeq.current;
+    setViewingImagesLoading(true);
+    fetchWikimediaImages(loc.name, loc.lat, loc.lng).then(imgs => {
+      if (imageFetchSeq.current !== seq) return;
+      setViewingImagesLoading(false);
+      if (imgs.length === 0) return; // nothing found: leave unset so we retry next open
+      setViewingLocation(prev => (prev && prev.id === loc.id ? { ...prev, images: imgs } : prev));
+      setLocations(prev => prev.map(l => (l.id === loc.id ? { ...l, images: imgs } : l)));
+      dataService.updateLocationImages(loc.id, imgs, user?.id);
+    });
   };
 
   const deleteLocation = async (locationId) => {
     await dataService.deleteLocation(locationId, user?.id);
     setLocations(prev => prev.filter(l => l.id !== locationId));
+    setViewingLocation(prev => (prev && prev.id === locationId ? null : prev));
   };
 
   const saveLocationEdit = async () => {
@@ -391,6 +530,7 @@ function AppContent() {
     setIsSavingLocation(false);
     if (updated) {
       setLocations(prev => prev.map(l => (l.id === updated.id ? updated : l)));
+      setViewingLocation(prev => (prev && prev.id === updated.id ? updated : prev));
     }
     setEditingLocation(null);
   };
@@ -1782,30 +1922,11 @@ function AppContent() {
             />
             <MapFlyTo target={flyTarget} />
             {locations.map(loc => (
-              <Marker key={loc.id} position={[loc.lat, loc.lng]}>
-                <Popup>
-                  <div className="min-w-[160px]">
-                    <p className="font-semibold text-gray-900">{loc.name}</p>
-                    {loc.description && (
-                      <p className="text-sm text-gray-700 mt-1">{loc.description}</p>
-                    )}
-                    <div className="mt-2 flex items-center gap-3">
-                      <button
-                        onClick={() => setEditingLocation({ id: loc.id, name: loc.name, description: loc.description || '' })}
-                        className="text-xs text-blue-600 hover:text-blue-700 flex items-center gap-1"
-                      >
-                        <Edit2 size={12} /> Edit
-                      </button>
-                      <button
-                        onClick={() => deleteLocation(loc.id)}
-                        className="text-xs text-red-600 hover:text-red-700 flex items-center gap-1"
-                      >
-                        <Trash2 size={12} /> Delete pin
-                      </button>
-                    </div>
-                  </div>
-                </Popup>
-              </Marker>
+              <Marker
+                key={loc.id}
+                position={[loc.lat, loc.lng]}
+                eventHandlers={{ click: () => openSavedLocation(loc) }}
+              />
             ))}
           </MapContainer>
 
@@ -1847,7 +1968,7 @@ function AppContent() {
           )}
 
           {/* Add button */}
-          {!showLocationSearch && !pendingLocation && (
+          {!showLocationSearch && !pendingLocation && !viewingLocation && (
             <button
               onClick={() => setShowLocationSearch(true)}
               className={`absolute bottom-6 right-6 z-[1000] ${buttonBg} text-white w-14 h-14 rounded-full shadow-lg flex items-center justify-center`}
@@ -1858,44 +1979,101 @@ function AppContent() {
           )}
         </div>
 
-        {/* Name + description prompt after choosing a location */}
+        {/* Bottom sheet: photo carousel + save form for a picked (unsaved) place */}
         {pendingLocation && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-[1100]">
-            <div className={`${cardBg} rounded-lg p-6 w-full max-w-md`}>
-              <div className="flex items-center gap-3 mb-4">
-                <MapPin size={22} className="text-blue-500" />
-                <h2 className="text-xl font-semibold">Save location</h2>
+          <div className="fixed inset-x-0 bottom-0 z-[1050]">
+            <div
+              className={`${cardBg} rounded-t-2xl shadow-2xl border-t ${borderColor} max-h-[85vh] overflow-y-auto`}
+              style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+            >
+              <div className="w-10 h-1 rounded-full bg-gray-400 opacity-50 mx-auto mt-2" />
+              <div className="p-4">
+                <div className="flex items-center gap-2 mb-3">
+                  <MapPin size={20} className="text-blue-500" />
+                  <h2 className="text-lg font-semibold flex-1">Save location</h2>
+                  <button onClick={() => { setPendingLocation(null); setPendingImages([]); }}>
+                    <X size={20} className="opacity-60 hover:opacity-100" />
+                  </button>
+                </div>
+                <div className="h-[40vh] mb-4">
+                  <ImageCarousel images={pendingImages} loading={pendingImagesLoading} darkMode={darkMode} />
+                </div>
+                <label className="block text-sm opacity-70 mb-1">Location name</label>
+                <input
+                  type="text"
+                  value={pendingLocation.name}
+                  onChange={(e) => setPendingLocation({ ...pendingLocation, name: e.target.value })}
+                  className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-3`}
+                  placeholder="e.g. Denain"
+                />
+                <label className="block text-sm opacity-70 mb-1">Short description</label>
+                <textarea
+                  value={pendingLocation.description}
+                  onChange={(e) => setPendingLocation({ ...pendingLocation, description: e.target.value })}
+                  rows={2}
+                  className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-4 resize-none`}
+                  placeholder="Why is this place notable?"
+                />
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => { setPendingLocation(null); setPendingImages([]); }}
+                    className={`flex-1 px-4 py-3 rounded-lg border ${borderColor}`}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={saveLocation}
+                    disabled={!pendingLocation.name.trim() || isSavingLocation}
+                    className={`flex-1 ${buttonBg} text-white px-4 py-3 rounded-lg flex items-center justify-center gap-2 ${(!pendingLocation.name.trim() || isSavingLocation) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                  >
+                    {isSavingLocation ? <Loader2 size={20} className="animate-spin" /> : 'Save'}
+                  </button>
+                </div>
               </div>
-              <label className="block text-sm opacity-70 mb-1">Location name</label>
-              <input
-                type="text"
-                value={pendingLocation.name}
-                onChange={(e) => setPendingLocation({ ...pendingLocation, name: e.target.value })}
-                className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-4`}
-                placeholder="e.g. Denain"
-              />
-              <label className="block text-sm opacity-70 mb-1">Short description</label>
-              <textarea
-                value={pendingLocation.description}
-                onChange={(e) => setPendingLocation({ ...pendingLocation, description: e.target.value })}
-                rows={3}
-                className={`w-full px-3 py-2 rounded-lg border ${borderColor} ${inputBg} mb-4 resize-none`}
-                placeholder="Why is this place notable?"
-              />
-              <div className="flex gap-3">
-                <button
-                  onClick={() => setPendingLocation(null)}
-                  className={`flex-1 px-4 py-3 rounded-lg border ${borderColor}`}
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={saveLocation}
-                  disabled={!pendingLocation.name.trim() || isSavingLocation}
-                  className={`flex-1 ${buttonBg} text-white px-4 py-3 rounded-lg flex items-center justify-center gap-2 ${(!pendingLocation.name.trim() || isSavingLocation) ? 'opacity-50 cursor-not-allowed' : ''}`}
-                >
-                  {isSavingLocation ? <Loader2 size={20} className="animate-spin" /> : 'Save'}
-                </button>
+            </div>
+          </div>
+        )}
+
+        {/* Bottom sheet: photo carousel + details for a saved pin */}
+        {viewingLocation && !pendingLocation && (
+          <div className="fixed inset-x-0 bottom-0 z-[1050]">
+            <div
+              className={`${cardBg} rounded-t-2xl shadow-2xl border-t ${borderColor} max-h-[85vh] overflow-y-auto`}
+              style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+            >
+              <div className="w-10 h-1 rounded-full bg-gray-400 opacity-50 mx-auto mt-2" />
+              <div className="p-4">
+                <div className="flex items-center gap-2 mb-3">
+                  <MapPin size={20} className="text-blue-500" />
+                  <h2 className="text-lg font-semibold flex-1 truncate">{viewingLocation.name}</h2>
+                  <button onClick={() => setViewingLocation(null)} aria-label="Close">
+                    <X size={20} className="opacity-60 hover:opacity-100" />
+                  </button>
+                </div>
+                <div className="h-[40vh] mb-3">
+                  <ImageCarousel
+                    images={viewingLocation.images}
+                    loading={viewingImagesLoading}
+                    darkMode={darkMode}
+                  />
+                </div>
+                {viewingLocation.description && (
+                  <p className="text-sm opacity-70 mb-4">{viewingLocation.description}</p>
+                )}
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => setEditingLocation({ id: viewingLocation.id, name: viewingLocation.name, description: viewingLocation.description || '' })}
+                    className={`flex-1 px-4 py-3 rounded-lg border ${borderColor} flex items-center justify-center gap-2`}
+                  >
+                    <Edit2 size={16} /> Edit
+                  </button>
+                  <button
+                    onClick={() => deleteLocation(viewingLocation.id)}
+                    className="flex-1 px-4 py-3 rounded-lg border border-red-500 text-red-500 hover:bg-red-500 hover:text-white transition-colors flex items-center justify-center gap-2"
+                  >
+                    <Trash2 size={16} /> Delete pin
+                  </button>
+                </div>
               </div>
             </div>
           </div>

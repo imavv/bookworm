@@ -18,6 +18,12 @@ create table if not exists public.locations (
 
 create index if not exists locations_book_id_idx on public.locations(book_id);
 
+-- Image carousel: up to 5 Wikimedia Commons image links per location,
+-- stored as [{ "url": "...", "title": "..." }, ...]. URLs only — never
+-- image files — to stay light on the Supabase free tier.
+alter table public.locations
+  add column if not exists images jsonb not null default '[]'::jsonb;
+
 alter table public.locations enable row level security;
 
 drop policy if exists "own locations" on public.locations;

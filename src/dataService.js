@@ -369,6 +369,7 @@ const getLocationsCloud = async (bookId) => {
     lng: l.lng,
     name: l.name,
     description: l.description,
+    images: l.images || [],
     timestamp: new Date(l.created_at).getTime()
   }));
 };
@@ -384,7 +385,8 @@ const addLocationCloud = async (bookId, location) => {
       lat: location.lat,
       lng: location.lng,
       name: location.name,
-      description: location.description || null
+      description: location.description || null,
+      images: location.images ?? []
     })
     .select()
     .single();
@@ -402,6 +404,7 @@ const addLocationCloud = async (bookId, location) => {
     lng: data.lng,
     name: data.name,
     description: data.description,
+    images: data.images || [],
     timestamp: new Date(data.created_at).getTime()
   };
 };
@@ -458,8 +461,25 @@ const updateLocationCloud = async (locationId, fields) => {
     lng: data.lng,
     name: data.name,
     description: data.description,
+    images: data.images || [],
     timestamp: new Date(data.created_at).getTime()
   };
+};
+
+// Supabase: Update only a location's image links (used to backfill pins
+// saved before the carousel feature existed). Deliberately does not touch
+// the book's last_edited — finding photos isn't an edit the user made.
+const updateLocationImagesCloud = async (locationId, images) => {
+  if (!isSupabaseConfigured()) return;
+
+  const { error } = await supabase
+    .from('locations')
+    .update({ images: images ?? [] })
+    .eq('id', locationId);
+
+  if (error) {
+    console.error('Error updating location images:', error);
+  }
 };
 
 // ============================================
@@ -805,6 +825,11 @@ export const dataService = {
       return updateLocationCloud(locationId, fields);
     }
     return null;
+  },
+  updateLocationImages: async (locationId, images, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      await updateLocationImagesCloud(locationId, images);
+    }
   },
   deleteLocation: async (locationId, userId) => {
     if (userId && isSupabaseConfigured()) {
