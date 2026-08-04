@@ -206,3 +206,22 @@ Here's the trap: 100vh is the **whole physical screen**, notch to home-bar. Drop
 **The bug that would have bitten in a week.** `MapFlyTo` triggers off the *identity* of its `target` prop, not its contents. So `setFlyTarget([lat, lng])` works because a fresh array literal is never reference-equal to the previous one. Had I "optimized" by reusing a cached array or storing the target as a stable object, clicking reorient twice in a row would silently do nothing the second time — the classic "why does my button only work once?" mystery. There's a comment on `reorientMap` saying exactly this, because the code looks needlessly wasteful otherwise and a well-meaning future refactor would break it.
 
 **Layout note:** rather than hand-computing a `bottom-24` offset to stack the new button above the old one, both now live in one `flex flex-col gap-3` container anchored at `bottom-6 right-6`. The stack stays correct no matter which buttons are visible — magic-number offsets are how floating UI drifts out of alignment the moment anything changes size.
+
+---
+
+### 2026-08-04 — The Visualize cards learn to show their contents (and the book card stops lying)
+
+**What changed:** Three previews, one theme — surfaces that used to be blank doors now show what's behind them.
+
+1. **Locations card** (Visualize tab): shows your latest saved pin — up to 3 of its photos in a tight no-swipe collage, the pin's name, and when you saved it. Falls back to the old "Pin notable places…" copy when the book has no pins.
+2. **Timeline card**: shows the most recently added event — its date in timeline blue, its name, a dotted left border echoing the real timeline's vertical line — plus the saved date.
+3. **Home page book card**: a book with no voice/quick notes but *with* Visualize content no longer claims "No notes yet". It previews the last-saved pin or event title, prefixed 📍 or 🕓 so you can tell what kind of thing you're looking at.
+
+**How the data flows (two different plumbing jobs):**
+
+- The *book list* fix runs through `getAllBooksCloud`: two extra Supabase queries (locations + timeline events, fetching only `book_id, name, created_at` — no reason to drag image URLs and descriptions across the wire for a one-line preview) joined client-side into a per-book `latestVisual = { kind, name, timestamp }`. One newest-wins sort across both kinds, exactly like the note preview picks across voice and type entries.
+- The *Visualize tab* previews are a `useEffect` that fires when the tab is visible, fetching the book's pins and events. The subtle dependency: **`currentView` is in the dependency array on purpose.** Add a pin, hit Back — the view flips `mapView → book`, the effect re-runs, and your new pin is already in the preview. Without that dependency, the card would show stale content until you switched tabs. A `cancelled` flag in the cleanup guards against a slow response landing after you've moved to another book.
+
+**A deliberate non-feature:** the collage doesn't lazily backfill photos the way the pin sheet does. If your latest pin predates the carousel feature and has no stored images, the card just shows the name — tap through to the map once and the sheet's backfill will populate it. Two components fighting to write the same backfill would be a race for zero user benefit.
+
+**Lesson worth keeping:** preview data wants a *narrower query*, not a reused one. It's tempting to call the existing full-fat fetchers everywhere; but the book list loads *N* books at once, and shipping every pin's image array for all of them to render one line of text is how apps get slow quietly. Select only the columns the surface actually renders.

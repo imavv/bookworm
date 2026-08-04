@@ -204,6 +204,9 @@ function AppContent() {
   const [pinsInView, setPinsInView] = useState(true);
   const geocodeTimer = useRef(null);
 
+  // Visualize tab: previews of the latest saved pin and timeline event
+  const [visualPreviews, setVisualPreviews] = useState({ loading: false, location: null, event: null });
+
   // Visualize: Timeline
   const [timelineEvents, setTimelineEvents] = useState([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
@@ -262,6 +265,29 @@ function AppContent() {
 
   // PWA offline status
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+
+  // Load Visualize card previews whenever the tab is shown on the book view.
+  // currentView is a dependency on purpose: coming back from the map or
+  // timeline re-runs this, so a pin/event you just added shows up right away.
+  useEffect(() => {
+    if (activeTab !== 'visualize' || currentView !== 'book') return;
+    if (!currentBook || !dataService.isCloudMode(user?.id)) return;
+    let cancelled = false;
+    setVisualPreviews({ loading: true, location: null, event: null });
+    Promise.all([
+      dataService.getLocations(currentBook.id, user?.id),
+      dataService.getTimelineEvents(currentBook.id, user?.id)
+    ]).then(([locs, evs]) => {
+      if (cancelled) return;
+      setVisualPreviews({
+        loading: false,
+        // getLocations returns oldest-first, so the last item is the newest pin
+        location: locs.length > 0 ? locs[locs.length - 1] : null,
+        event: evs.length > 0 ? [...evs].sort((a, b) => b.timestamp - a.timestamp)[0] : null
+      });
+    });
+    return () => { cancelled = true; };
+  }, [activeTab, currentView, currentBook, user]);
 
   useEffect(() => {
     const stored = localStorage.getItem('darkMode');
@@ -1170,7 +1196,14 @@ function AppContent() {
       ...book.typeEntries.map(e => ({ text: e.text, time: e.timestamp }))
     ].sort((a, b) => b.time - a.time);
 
-    if (allEntries.length === 0) return 'No notes yet';
+    if (allEntries.length === 0) {
+      // No notes, but maybe Visualize content: preview the last saved pin/event
+      if (book.latestVisual) {
+        const prefix = book.latestVisual.kind === 'location' ? '📍' : '🕓';
+        return `${prefix} ${book.latestVisual.name}`;
+      }
+      return 'No notes yet';
+    }
     return allEntries[0].text.substring(0, 60) + (allEntries[0].text.length > 60 ? '...' : '');
   };
 
@@ -2529,19 +2562,65 @@ function AppContent() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <button
                   onClick={openMapView}
-                  className={`${cardBg} border ${borderColor} rounded-lg p-8 flex flex-col items-center gap-3 transition-all hover:shadow-md`}
+                  className={`${cardBg} border ${borderColor} rounded-lg p-6 flex flex-col items-center gap-3 transition-all hover:shadow-md`}
                 >
-                  <Globe size={48} className="text-blue-500" />
+                  <Globe size={44} className="text-blue-500" />
                   <span className="text-lg font-semibold">Locations</span>
-                  <span className="text-sm opacity-60 text-center">Pin notable places on an interactive map</span>
+                  {visualPreviews.loading ? (
+                    <Loader2 size={18} className="animate-spin opacity-50" />
+                  ) : visualPreviews.location ? (
+                    <div className="w-full text-left">
+                      {visualPreviews.location.images?.length > 0 && (
+                        <div className="grid grid-cols-3 gap-1 mb-2">
+                          {visualPreviews.location.images.slice(0, 3).map(img => (
+                            <img
+                              key={img.url}
+                              src={img.url}
+                              alt=""
+                              className="w-full h-16 object-cover rounded-md"
+                              loading="lazy"
+                            />
+                          ))}
+                        </div>
+                      )}
+                      <p className="text-sm font-medium flex items-center gap-1.5">
+                        <MapPin size={14} className="text-blue-500 flex-shrink-0" />
+                        <span className="truncate">{visualPreviews.location.name}</span>
+                      </p>
+                      <p className="text-xs opacity-50 mt-0.5">
+                        Saved {new Date(visualPreviews.location.timestamp).toLocaleDateString()}
+                      </p>
+                    </div>
+                  ) : (
+                    <span className="text-sm opacity-60 text-center">Pin notable places on an interactive map</span>
+                  )}
                 </button>
                 <button
                   onClick={openTimelineView}
-                  className={`${cardBg} border ${borderColor} rounded-lg p-8 flex flex-col items-center gap-3 transition-all hover:shadow-md`}
+                  className={`${cardBg} border ${borderColor} rounded-lg p-6 flex flex-col items-center gap-3 transition-all hover:shadow-md`}
                 >
-                  <Clock size={48} className="text-blue-500" />
+                  <Clock size={44} className="text-blue-500" />
                   <span className="text-lg font-semibold">Timeline</span>
-                  <span className="text-sm opacity-60 text-center">Arrange notable events chronologically</span>
+                  {visualPreviews.loading ? (
+                    <Loader2 size={18} className="animate-spin opacity-50" />
+                  ) : visualPreviews.event ? (
+                    <div className="w-full text-left">
+                      <div
+                        className="border-l-2 border-dotted pl-3"
+                        style={{ borderColor: darkMode ? '#4b5563' : '#d1d5db' }}
+                      >
+                        <p className="text-blue-500 text-sm font-bold">
+                          {formatEventDate(visualPreviews.event.year, visualPreviews.event.month, visualPreviews.event.day)}
+                        </p>
+                        <p className="text-sm font-medium truncate">{visualPreviews.event.name}</p>
+                      </div>
+                      <p className="text-xs opacity-50 mt-1.5">
+                        Saved {new Date(visualPreviews.event.timestamp).toLocaleDateString()}
+                      </p>
+                    </div>
+                  ) : (
+                    <span className="text-sm opacity-60 text-center">Arrange notable events chronologically</span>
+                  )}
                 </button>
               </div>
             )}

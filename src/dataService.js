@@ -96,13 +96,28 @@ const getAllBooksCloud = async (userId) => {
   // Get all voice entries and type entries for all books
   const bookIds = books.map(b => b.id);
 
-  const [voiceResult, typeResult] = await Promise.all([
+  const [voiceResult, typeResult, locationResult, eventResult] = await Promise.all([
     supabase.from('voice_entries').select('*').in('book_id', bookIds),
-    supabase.from('type_entries').select('*').in('book_id', bookIds)
+    supabase.from('type_entries').select('*').in('book_id', bookIds),
+    supabase.from('locations').select('book_id, name, created_at').in('book_id', bookIds),
+    supabase.from('timeline_events').select('book_id, name, created_at').in('book_id', bookIds)
   ]);
 
   const voiceEntries = voiceResult.data || [];
   const typeEntries = typeResult.data || [];
+
+  // Latest Visualize item (map pin or timeline event) per book, so the book
+  // list can fall back to it as preview text when a book has no notes yet
+  const visualItems = [
+    ...(locationResult.data || []).map(l => ({
+      book_id: l.book_id, kind: 'location', name: l.name,
+      timestamp: new Date(l.created_at).getTime()
+    })),
+    ...(eventResult.data || []).map(e => ({
+      book_id: e.book_id, kind: 'event', name: e.name,
+      timestamp: new Date(e.created_at).getTime()
+    }))
+  ];
 
   // Map entries to books
   return books.map(book => {
@@ -112,7 +127,10 @@ const getAllBooksCloud = async (userId) => {
     const bookTypeEntries = typeEntries
       .filter(e => e.book_id === book.id)
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-    return convertFromSupabase(book, bookVoiceEntries, bookTypeEntries);
+    const latestVisual = visualItems
+      .filter(v => v.book_id === book.id)
+      .sort((a, b) => b.timestamp - a.timestamp)[0] || null;
+    return { ...convertFromSupabase(book, bookVoiceEntries, bookTypeEntries), latestVisual };
   });
 };
 
