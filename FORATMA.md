@@ -192,3 +192,17 @@ Here's the trap: 100vh is the **whole physical screen**, notch to home-bar. Drop
 **Why it reads better:** The sheet is scrollable and the carousel eats ~40% of the screen, so anything underneath it started below the fold on smaller phones — your own note about *why* a place matters was the one thing you had to scroll to find. Ordering is now title → your words → photos → actions, which puts the two text elements together as a single unit and treats the photos as supporting evidence rather than the headline. Margins were swapped along with the blocks (`mb-3` on the description, `mb-4` under the carousel) so the spacing rhythm survives the reshuffle.
 
 **The small lesson:** in a bottom sheet, vertical order *is* information hierarchy — whatever sits above the tallest element is what the user actually reads. A big media block silently demotes everything after it.
+
+---
+
+### 2026-08-04 — A "reorient" button that knows when it's needed
+
+**What changed:** The map grew a small crosshair button that flies you back to your most recently saved pin. It sits directly above the "+" button, and — the neat part — it only appears when *none* of your saved pins are on screen. Pan back into view and it quietly disappears.
+
+**Why self-hiding beats always-on.** A button that's always there is a button you have to look past forever, even in the 95% case where you're already looking at your pins. Making it conditional turns it from furniture into a response: it shows up exactly when you're lost, which is the only moment it means anything. Google Maps' recenter button works the same way, and it's worth noticing *why* that feels good rather than just copying the shape.
+
+**How it knows.** A tiny headless component, `MapViewportWatcher`, lives inside the `MapContainer` (it has to — `useMap`/`useMapEvents` only work inside that React context). On every `moveend`/`zoomend` it asks Leaflet for the current bounds and checks `bounds.contains(...)` for each pin, reporting a single boolean up to `App`. It also re-checks when the pin list itself changes, so deleting the one visible pin correctly summons the button. Setting a boolean that hasn't changed is free — React bails out of the re-render when state is `Object.is`-equal — so this fires constantly during a pan without causing churn.
+
+**The bug that would have bitten in a week.** `MapFlyTo` triggers off the *identity* of its `target` prop, not its contents. So `setFlyTarget([lat, lng])` works because a fresh array literal is never reference-equal to the previous one. Had I "optimized" by reusing a cached array or storing the target as a stable object, clicking reorient twice in a row would silently do nothing the second time — the classic "why does my button only work once?" mystery. There's a comment on `reorientMap` saying exactly this, because the code looks needlessly wasteful otherwise and a well-meaning future refactor would break it.
+
+**Layout note:** rather than hand-computing a `bottom-24` offset to stack the new button above the old one, both now live in one `flex flex-col gap-3` container anchored at `bottom-6 right-6`. The stack stays correct no matter which buttons are visible — magic-number offsets are how floating UI drifts out of alignment the moment anything changes size.

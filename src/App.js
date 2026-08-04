@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Mic, Plus, Search, Moon, Sun, Edit2, Trash2, Sparkles, Loader2, Download, LogIn, LogOut, User, Cloud, CloudOff, Menu, X, WifiOff, Globe, Clock, MapPin } from 'lucide-react';
-import { MapContainer, TileLayer, Marker, useMap } from 'react-leaflet';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Mic, Plus, Search, Moon, Sun, Edit2, Trash2, Sparkles, Loader2, Download, LogIn, LogOut, User, Cloud, CloudOff, Menu, X, WifiOff, Globe, Clock, MapPin, Crosshair } from 'lucide-react';
+import { MapContainer, TileLayer, Marker, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { initLLM, generateSummary, generateTitle, isModelLoaded, isModelLoading } from './llmService';
@@ -23,6 +23,25 @@ function MapFlyTo({ target, zoom = 13 }) {
       map.flyTo(target, zoom, { duration: 1.2 });
     }
   }, [target, zoom, map]);
+  return null;
+}
+
+// Reports whether any saved pin is inside the current viewport, so the map can
+// offer a "reorient" button only once you've actually strayed off your pins.
+// Re-checks on pan/zoom and whenever the pin list itself changes.
+function MapViewportWatcher({ locations, onVisibilityChange }) {
+  const map = useMap();
+  const check = useCallback(() => {
+    if (!locations || locations.length === 0) {
+      onVisibilityChange(true); // nothing to reorient to
+      return;
+    }
+    const bounds = map.getBounds();
+    onVisibilityChange(locations.some(l => bounds.contains([l.lat, l.lng])));
+  }, [locations, map, onVisibilityChange]);
+
+  useMapEvents({ moveend: check, zoomend: check });
+  useEffect(() => { check(); }, [check]);
   return null;
 }
 
@@ -182,6 +201,7 @@ function AppContent() {
   const [viewingLocation, setViewingLocation] = useState(null); // saved pin whose sheet is open
   const [viewingImagesLoading, setViewingImagesLoading] = useState(false);
   const imageFetchSeq = useRef(0); // drops stale image responses if pins change quickly
+  const [pinsInView, setPinsInView] = useState(true);
   const geocodeTimer = useRef(null);
 
   // Visualize: Timeline
@@ -488,6 +508,15 @@ function AppContent() {
     }
     setPendingLocation(null);
     setPendingImages([]);
+  };
+
+  // Fly back to the most recently saved pin. A fresh array literal is passed
+  // deliberately: MapFlyTo keys off the identity of `target`, so a new array
+  // re-triggers the flight even when you reorient to the same pin twice.
+  const reorientMap = () => {
+    if (locations.length === 0) return;
+    const last = locations[locations.length - 1];
+    setFlyTarget([last.lat, last.lng]);
   };
 
   // Open the bottom sheet for a saved pin. Pins saved before the carousel
@@ -1921,6 +1950,7 @@ function AppContent() {
               url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             />
             <MapFlyTo target={flyTarget} />
+            <MapViewportWatcher locations={locations} onVisibilityChange={setPinsInView} />
             {locations.map(loc => (
               <Marker
                 key={loc.id}
@@ -1967,15 +1997,27 @@ function AppContent() {
             </div>
           )}
 
-          {/* Add button */}
+          {/* Floating actions: reorient (only when your pins are off-screen) above add */}
           {!showLocationSearch && !pendingLocation && !viewingLocation && (
-            <button
-              onClick={() => setShowLocationSearch(true)}
-              className={`absolute bottom-6 right-6 z-[1000] ${buttonBg} text-white w-14 h-14 rounded-full shadow-lg flex items-center justify-center`}
-              aria-label="Add location"
-            >
-              <Plus size={28} />
-            </button>
+            <div className="absolute bottom-6 right-6 z-[1000] flex flex-col items-center gap-3">
+              {locations.length > 0 && !pinsInView && (
+                <button
+                  onClick={reorientMap}
+                  className={`${cardBg} border ${borderColor} w-12 h-12 rounded-full shadow-lg flex items-center justify-center text-blue-500`}
+                  aria-label="Back to last saved pin"
+                  title="Back to last saved pin"
+                >
+                  <Crosshair size={22} />
+                </button>
+              )}
+              <button
+                onClick={() => setShowLocationSearch(true)}
+                className={`${buttonBg} text-white w-14 h-14 rounded-full shadow-lg flex items-center justify-center`}
+                aria-label="Add location"
+              >
+                <Plus size={28} />
+              </button>
+            </div>
           )}
         </div>
 
