@@ -2050,16 +2050,16 @@ function AppContent() {
                     <X size={20} className="opacity-60 hover:opacity-100" />
                   </button>
                 </div>
-                <div className="h-[40vh] mb-3">
+                {viewingLocation.description && (
+                  <p className="text-sm opacity-70 mb-3">{viewingLocation.description}</p>
+                )}
+                <div className="h-[40vh] mb-4">
                   <ImageCarousel
                     images={viewingLocation.images}
                     loading={viewingImagesLoading}
                     darkMode={darkMode}
                   />
                 </div>
-                {viewingLocation.description && (
-                  <p className="text-sm opacity-70 mb-4">{viewingLocation.description}</p>
-                )}
                 <div className="flex gap-3">
                   <button
                     onClick={() => setEditingLocation({ id: viewingLocation.id, name: viewingLocation.name, description: viewingLocation.description || '' })}

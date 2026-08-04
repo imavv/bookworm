@@ -182,3 +182,13 @@ Here's the trap: 100vh is the **whole physical screen**, notch to home-bar. Drop
 **One deliberate omission:** editing still only covers name/description — the photos aren't hand-curatable yet (no "remove this image" or "add my own URL"). The `images` column is just an array, so per-image curation is a UI problem, not a schema problem, whenever we want it.
 
 **Testing caveat:** the dev sandbox's network policy blocks wikimedia.org, so the Commons queries were built against the documented API rather than live responses. First check on the deployed app: pick a famous place and confirm 5 photos appear. If the carousel is empty for *everything*, suspect a typo'd query param, not missing data.
+
+---
+
+### 2026-08-04 — Pin description moved above the carousel
+
+**What changed:** In the saved-pin bottom sheet, the description now sits directly under the pin's title, above the photo carousel, instead of below it.
+
+**Why it reads better:** The sheet is scrollable and the carousel eats ~40% of the screen, so anything underneath it started below the fold on smaller phones — your own note about *why* a place matters was the one thing you had to scroll to find. Ordering is now title → your words → photos → actions, which puts the two text elements together as a single unit and treats the photos as supporting evidence rather than the headline. Margins were swapped along with the blocks (`mb-3` on the description, `mb-4` under the carousel) so the spacing rhythm survives the reshuffle.
+
+**The small lesson:** in a bottom sheet, vertical order *is* information hierarchy — whatever sits above the tallest element is what the user actually reads. A big media block silently demotes everything after it.
