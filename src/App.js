@@ -26,6 +26,73 @@ function MapFlyTo({ target, zoom = 13 }) {
   return null;
 }
 
+// Headless helper: forwards taps on the map itself (not on markers — those
+// fire their own Leaflet handlers) so open UI like the pin sheet can close.
+function MapClickHandler({ onMapClick }) {
+  useMapEvents({ click: () => onMapClick() });
+  return null;
+}
+
+// Bottom sheet that can be flicked away: drag down past a threshold and it
+// calls onDismiss, tracking the finger while you drag. The gesture only arms
+// when the sheet's own scroll is at the top AND the touch moves mostly
+// vertically downward, so horizontal carousel swipes and in-sheet scrolling
+// keep working untouched.
+function DismissibleSheet({ onDismiss, className, style, children }) {
+  const [dragY, setDragY] = useState(0);
+  const scrollRef = useRef(null);
+  const touchStart = useRef(null);
+  const dragging = useRef(false);
+
+  const onTouchStart = (e) => {
+    dragging.current = false;
+    touchStart.current = scrollRef.current && scrollRef.current.scrollTop > 0
+      ? null // mid-scroll: let the sheet scroll normally
+      : { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  };
+
+  const onTouchMove = (e) => {
+    if (!touchStart.current) return;
+    const dx = e.touches[0].clientX - touchStart.current.x;
+    const dy = e.touches[0].clientY - touchStart.current.y;
+    if (!dragging.current) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return; // too small to judge direction yet
+      if (Math.abs(dx) > Math.abs(dy) || dy < 0) {
+        touchStart.current = null; // horizontal or upward: not a dismiss gesture
+        return;
+      }
+      dragging.current = true;
+    }
+    setDragY(Math.max(0, dy));
+  };
+
+  const onTouchEnd = () => {
+    if (dragging.current && dragY > 90) onDismiss();
+    setDragY(0);
+    dragging.current = false;
+    touchStart.current = null;
+  };
+
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-[1050]">
+      <div
+        ref={scrollRef}
+        className={className}
+        style={{
+          ...style,
+          transform: dragY > 0 ? `translateY(${dragY}px)` : undefined,
+          transition: dragY > 0 ? 'none' : 'transform 0.2s ease-out'
+        }}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 // Reports whether any saved pin is inside the current viewport, so the map can
 // offer a "reorient" button only once you've actually strayed off your pins.
 // Re-checks on pan/zoom and whenever the pin list itself changes.
@@ -428,10 +495,21 @@ function AppContent() {
     openBook(book);
   };
 
+  // Land on the tab where the book's most recent entry lives, so opening a
+  // book resumes where you left off. Ties (and empty books) fall back to voice.
+  const lastEntryTab = (book) => {
+    const lastVoice = book.voiceEntries.reduce((m, e) => Math.max(m, e.timestamp), 0);
+    const lastType = book.typeEntries.reduce((m, e) => Math.max(m, e.timestamp), 0);
+    const lastVisual = book.latestVisual?.timestamp || 0;
+    if (lastVisual > lastVoice && lastVisual > lastType) return 'visualize';
+    if (lastType > lastVoice) return 'type';
+    return 'voice';
+  };
+
   const openBook = (book) => {
     setCurrentBook(book);
     setCurrentView('book');
-    setActiveTab('voice');
+    setActiveTab(lastEntryTab(book));
   };
 
   // ---- Visualize: Locations (map) ----
@@ -1984,6 +2062,7 @@ function AppContent() {
             />
             <MapFlyTo target={flyTarget} />
             <MapViewportWatcher locations={locations} onVisibilityChange={setPinsInView} />
+            <MapClickHandler onMapClick={() => setViewingLocation(null)} />
             {locations.map(loc => (
               <Marker
                 key={loc.id}
@@ -2109,13 +2188,15 @@ function AppContent() {
           </div>
         )}
 
-        {/* Bottom sheet: photo carousel + details for a saved pin */}
+        {/* Bottom sheet: photo carousel + details for a saved pin.
+            Dismissible three ways: X button, swipe down, or tapping the map. */}
         {viewingLocation && !pendingLocation && (
-          <div className="fixed inset-x-0 bottom-0 z-[1050]">
-            <div
-              className={`${cardBg} rounded-t-2xl shadow-2xl border-t ${borderColor} max-h-[85vh] overflow-y-auto`}
-              style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
-            >
+          <DismissibleSheet
+            onDismiss={() => setViewingLocation(null)}
+            className={`${cardBg} rounded-t-2xl shadow-2xl border-t ${borderColor} max-h-[85vh] overflow-y-auto`}
+            style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+          >
+            <div>
               <div className="w-10 h-1 rounded-full bg-gray-400 opacity-50 mx-auto mt-2" />
               <div className="p-4">
                 <div className="flex items-center gap-2 mb-3">
@@ -2151,7 +2232,7 @@ function AppContent() {
                 </div>
               </div>
             </div>
-          </div>
+          </DismissibleSheet>
         )}
 
         {/* Edit an existing location */}

@@ -225,3 +225,21 @@ Here's the trap: 100vh is the **whole physical screen**, notch to home-bar. Drop
 **A deliberate non-feature:** the collage doesn't lazily backfill photos the way the pin sheet does. If your latest pin predates the carousel feature and has no stored images, the card just shows the name — tap through to the map once and the sheet's backfill will populate it. Two components fighting to write the same backfill would be a race for zero user benefit.
 
 **Lesson worth keeping:** preview data wants a *narrower query*, not a reused one. It's tempting to call the existing full-fat fetchers everywhere; but the book list loads *N* books at once, and shipping every pin's image array for all of them to render one line of text is how apps get slow quietly. Select only the columns the surface actually renders.
+
+---
+
+### 2026-08-07 — Three ways out of the pin sheet, and books that remember where you were
+
+**What changed:**
+
+1. **The pin sheet now closes like a native one.** Previously the only exit was the X button — muscle memory says tap-the-map or swipe-down, and both did nothing. Now all three work.
+2. **Books open on the tab of their last entry.** Open a book whose last activity was a map pin → you land on Visualize. Last touched a quick note → Quick Notes. Empty books and ties default to Voice Notes, as before.
+
+**How the dismissal works, and the two traps inside it:**
+
+- *Tap the map:* a headless `MapClickHandler` inside the `MapContainer` (it must be inside — `useMapEvents` reads React context that only exists there). The free gift from Leaflet: marker taps fire their own handlers and are not map clicks, so tapping pin B while pin A's sheet is open correctly *switches* sheets rather than closing A and doing nothing.
+- *Swipe down:* the sheet became a `DismissibleSheet` component with real touch handling — the sheet visually follows your finger, and past a 90px drop it dismisses; otherwise it springs back. Trap #1: the sheet contains a **horizontally** swipeable carousel and a **vertically** scrollable body. A naive "any downward touch = dismiss" would eat both. The fix is axis-locking: the gesture only arms after ~8px of movement that is (a) predominantly vertical, (b) downward, and (c) started when the sheet's scroll was at the top. Carousel swipes and mid-sheet scrolling pass through untouched. Trap #2: the transform must have `transition: none` *while* dragging (the finger is the animation) and a spring transition only on release — one always-on transition makes the sheet feel like it's dragging through honey.
+
+**The "resume where you left off" logic** is a three-way max: newest voice note vs newest quick note vs the `latestVisual` timestamp that the book list already fetches for its preview text (feature synergy — the plumbing laid for the previews got a second customer for free). Deliberate scoping: Visualize wins only when *strictly* newest, so an old book from before Visualize existed behaves exactly as it always did.
+
+**Lesson:** every gesture your UI *looks like* it supports is a promise. A bottom sheet with a drag-handle bar advertises swipe-to-dismiss; shipping the look without the gesture reads as broken, not minimal. If you draw the affordance, wire it.
