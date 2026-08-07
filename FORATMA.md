@@ -243,3 +243,17 @@ Here's the trap: 100vh is the **whole physical screen**, notch to home-bar. Drop
 **The "resume where you left off" logic** is a three-way max: newest voice note vs newest quick note vs the `latestVisual` timestamp that the book list already fetches for its preview text (feature synergy — the plumbing laid for the previews got a second customer for free). Deliberate scoping: Visualize wins only when *strictly* newest, so an old book from before Visualize existed behaves exactly as it always did.
 
 **Lesson:** every gesture your UI *looks like* it supports is a promise. A bottom sheet with a drag-handle bar advertises swipe-to-dismiss; shipping the look without the gesture reads as broken, not minimal. If you draw the affordance, wire it.
+
+---
+
+### 2026-08-07 — The page that opened halfway down
+
+**The symptom:** Open a book whose note is longer than the screen and the page header is already scrolled off the top. Short notes were fine.
+
+**The cause — and why it wasn't the tab feature.** The natural suspect was the "open on your last tab" change from earlier today, but it was innocent. This is a plain single-page-app scroll bug that has been there the whole time: every view in Bookworm is its own `min-h-screen` block, so the thing that scrolls is the *window itself*. Swapping `currentView` from `'list'` to `'book'` replaces the contents of the page but never touches the scroll offset. So if you tapped a book card from 400px down the list, the book view rendered with the window still at 400px.
+
+The "only long entries" clue is the giveaway, and it's a nice piece of deduction: the browser clamps scroll to the maximum the content allows. A short note makes a short page whose max scroll is 0, so the offset silently collapsed to the top and everything looked correct. A long note makes a tall page that can honor 400px — so the bug only surfaced where there was enough content to hold the bad offset. The tab feature merely made it *frequent*, by routing you automatically to whichever tab held your longest recent entry.
+
+**The fix:** one `useLayoutEffect` that calls `window.scrollTo(0, 0)` whenever the view, tab, book, or open voice entry changes. Real routers (React Router et al.) ship this as "scroll restoration" and you inherit it for free; hand-rolled view switching via `useState` means you own it yourself. That's the honest cost of the "no router, just state" choice this app made — worth it for an app this size, but this is one of the bills that comes due.
+
+**Why `useLayoutEffect` and not `useEffect`:** `useEffect` fires *after* the browser paints, so you'd get one visible frame of the page at the wrong scroll position followed by a jump. `useLayoutEffect` runs after the DOM is updated but before paint, so the correction is invisible. Rule of thumb: when an effect's whole job is to fix *where something appears*, it belongs in `useLayoutEffect`; everything else (fetching, subscriptions, logging) belongs in `useEffect`.

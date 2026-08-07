@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { Mic, Plus, Search, Moon, Sun, Edit2, Trash2, Sparkles, Loader2, Download, LogIn, LogOut, User, Cloud, CloudOff, Menu, X, WifiOff, Globe, Clock, MapPin, Crosshair } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
@@ -332,6 +332,16 @@ function AppContent() {
 
   // PWA offline status
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+
+  // Every view is a min-h-screen block, so scrolling lives on the window and
+  // nothing resets it between views. Opening a book from halfway down the list
+  // would otherwise render the book view at that same offset, hiding its header
+  // whenever the content is tall enough to allow the scroll. Anchor to the top
+  // on any view/tab/entry change. useLayoutEffect (not useEffect) so the reset
+  // happens before paint — otherwise you see a frame at the wrong position.
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [currentView, activeTab, currentBook?.id, currentVoiceEntryId]);
 
   // Load Visualize card previews whenever the tab is shown on the book view.
   // currentView is a dependency on purpose: coming back from the map or
