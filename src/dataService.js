@@ -62,6 +62,7 @@ const convertFromSupabase = (book, voiceEntries = [], typeEntries = []) => {
     title: book.title,
     author: book.author,
     lastEdited: new Date(book.last_edited).getTime(),
+    readingStatus: book.reading_status || 'reading',
     voiceEntries: voiceEntries.map(e => ({
       id: e.id,
       rawText: e.raw_text,
@@ -158,6 +159,7 @@ const createBookCloud = async (book, userId) => {
     title: data.title,
     author: data.author,
     lastEdited: new Date(data.last_edited).getTime(),
+    readingStatus: data.reading_status || 'reading',
     voiceEntries: [],
     typeEntries: []
   };
@@ -188,6 +190,22 @@ const updateBookInfoCloud = async (bookId, updates) => {
 
   if (error) {
     console.error('Error updating book info:', error);
+  }
+};
+
+// Supabase: Set a book's reading status. Deliberately does NOT touch
+// last_edited — finishing a book is a shelf-level flag, not note activity,
+// so it must not reshuffle the list that's sorted by when you last wrote.
+const updateReadingStatusCloud = async (bookId, status) => {
+  if (!isSupabaseConfigured()) return;
+
+  const { error } = await supabase
+    .from('books')
+    .update({ reading_status: status })
+    .eq('id', bookId);
+
+  if (error) {
+    console.error('Error updating reading status:', error);
   }
 };
 
@@ -739,6 +757,7 @@ export const dataService = {
       title: bookData.title,
       author: bookData.author,
       lastEdited: Date.now(),
+      readingStatus: 'reading',
       voiceEntries: [],
       typeEntries: []
     };
@@ -755,6 +774,15 @@ export const dataService = {
       return;
     }
     await saveBookLocal(book);
+  },
+
+  // Mark a book as read / still reading
+  updateReadingStatus: async (bookId, status, userId) => {
+    if (userId && isSupabaseConfigured()) {
+      await updateReadingStatusCloud(bookId, status);
+      return;
+    }
+    // Local mode handled in App.js via saveBook
   },
 
   // Update a book's title/author

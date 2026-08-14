@@ -112,6 +112,22 @@ function MapViewportWatcher({ locations, onVisibilityChange }) {
   return null;
 }
 
+// Shelf status pill. Books default to 'reading'; 'read' is a one-way finish.
+function ReadingStatusBadge({ status, className = '' }) {
+  const isRead = status === 'read';
+  return (
+    <span
+      className={`px-2.5 py-1 rounded-full text-xs font-medium border ${
+        isRead
+          ? 'bg-green-500 bg-opacity-15 text-green-500 border-green-500 border-opacity-40'
+          : 'bg-blue-500 bg-opacity-15 text-blue-500 border-blue-500 border-opacity-40'
+      } ${className}`}
+    >
+      {isRead ? 'Read' : 'Reading'}
+    </span>
+  );
+}
+
 // Format a timeline event's date from its parts (handles BC via negative year)
 const formatEventDate = (year, month, day) => {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -866,6 +882,7 @@ function AppContent() {
         createdAt: book.id, // ID is timestamp of creation
         lastEdited: book.lastEdited,
         lastEditedFormatted: formatDate(book.lastEdited),
+        readingStatus: book.readingStatus || 'reading',
         voiceEntries: book.voiceEntries.map(entry => ({
           id: entry.id,
           text: entry.rawText,
@@ -898,6 +915,25 @@ function AppContent() {
     const updated = { ...currentBook, ...updates, lastEdited: Date.now() };
     await dataService.saveBook(updated, user?.id);
     setCurrentBook(updated);
+    await loadBooks();
+  };
+
+  // Mark a book finished. One-way by design: 'read' is a destination, not a
+  // toggle, so we confirm first — there is no undo in the UI. Deliberately
+  // preserves lastEdited: the shelf flag is independent of note activity and
+  // must not reshuffle a list that's sorted by when you last wrote.
+  const markBookAsRead = async () => {
+    if (!currentBook || currentBook.readingStatus === 'read') return;
+    if (!window.confirm(`Mark "${currentBook.title}" as Read? This can't be undone.`)) return;
+
+    const updated = { ...currentBook, readingStatus: 'read' };
+    setCurrentBook(updated);
+    if (dataService.isCloudMode(user?.id)) {
+      await dataService.updateReadingStatus(currentBook.id, 'read', user?.id);
+    } else {
+      // Local mode persists the whole book; `updated` keeps lastEdited intact
+      await dataService.saveBook(updated, user?.id);
+    }
     await loadBooks();
   };
 
@@ -1486,6 +1522,13 @@ function AppContent() {
                 onClick={() => openBook(book)}
                 className={`${cardBg} border ${borderColor} rounded-lg p-6 cursor-pointer hover:shadow-lg transition-shadow relative group`}
               >
+                {/* Status badge and the hover actions share the top-right
+                    corner: the badge fades out exactly as the buttons fade in,
+                    so neither overlaps nor shifts the other's position. */}
+                <ReadingStatusBadge
+                  status={book.readingStatus}
+                  className="absolute top-4 right-4 group-hover:opacity-0 transition-opacity"
+                />
                 <div className="absolute top-4 right-4 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                   <button
                     onClick={(e) => openEditBook(book, e)}
@@ -1500,7 +1543,7 @@ function AppContent() {
                     <Trash2 size={18} />
                   </button>
                 </div>
-                <h2 className="text-xl font-semibold mb-1">{book.title}</h2>
+                <h2 className="text-xl font-semibold mb-1 pr-24">{book.title}</h2>
                 <p className="text-sm opacity-70 mb-2">by {book.author}</p>
                 <p className="text-sm opacity-60 mb-3">{formatDate(book.lastEdited)}</p>
                 <p className="text-sm opacity-80">{getLastNote(book)}</p>
@@ -2478,10 +2521,23 @@ function AppContent() {
           >
             ← Back
           </button>
-          <div className="flex-1">
+          <div className="flex-1 min-w-0">
             <h1 className="text-2xl font-bold">{currentBook.title}</h1>
             <p className="text-sm opacity-70">by {currentBook.author}</p>
           </div>
+          {/* Finished books show a static badge; unfinished ones show the
+              action that gets them there. No path back — 'read' is final. */}
+          {currentBook.readingStatus === 'read' ? (
+            <ReadingStatusBadge status="read" className="flex-shrink-0" />
+          ) : (
+            <button
+              onClick={markBookAsRead}
+              className={`flex-shrink-0 px-3 py-1.5 rounded-full text-xs font-medium border ${borderColor} hover:bg-green-500 hover:text-white hover:border-green-500 transition-colors`}
+              title="Mark this book as finished"
+            >
+              Mark as Read
+            </button>
+          )}
         </div>
 
         {/* Tabs */}

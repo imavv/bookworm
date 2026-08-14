@@ -257,3 +257,21 @@ The "only long entries" clue is the giveaway, and it's a nice piece of deduction
 **The fix:** one `useLayoutEffect` that calls `window.scrollTo(0, 0)` whenever the view, tab, book, or open voice entry changes. Real routers (React Router et al.) ship this as "scroll restoration" and you inherit it for free; hand-rolled view switching via `useState` means you own it yourself. That's the honest cost of the "no router, just state" choice this app made — worth it for an app this size, but this is one of the bills that comes due.
 
 **Why `useLayoutEffect` and not `useEffect`:** `useEffect` fires *after* the browser paints, so you'd get one visible frame of the page at the wrong scroll position followed by a jump. `useLayoutEffect` runs after the DOM is updated but before paint, so the correction is invisible. Rule of thumb: when an effect's whole job is to fix *where something appears*, it belongs in `useLayoutEffect`; everything else (fetching, subscriptions, logging) belongs in `useEffect`.
+
+---
+
+### 2026-08-07 — "Reading" / "Read": a one-way door
+
+**What changed:** Every book now carries a shelf status. New books start as **Reading**; a "Mark as Read" button in the book's header promotes it to **Read**, and a small pill badge on each book card shows which is which at a glance. There is no way back — by design.
+
+**The interesting constraint is the irreversibility.** Most status flags are toggles; this one is a ratchet. That shapes three decisions:
+
+1. **It asks before it acts.** A one-way action with no undo needs a confirmation, or a mis-tap silently costs you something you can't restore. The book detail page confirms with the book's title in the prompt, the same courtesy the delete-book flow already gets.
+2. **The UI doesn't render a lie.** Rather than showing a disabled "Mark as Reading" button on finished books, the button is *replaced* by a static badge. A disabled control still advertises a capability that doesn't exist; removing it says the truth — this state is terminal.
+3. **The database is more permissive than the app.** The column is a plain text flag with a `check (reading_status in ('reading','read'))` constraint — it enforces *which values are legal*, not *which transitions are*. Encoding one-way-ness in SQL (a trigger rejecting `read → reading`) would make a future "oops, un-finish this book" feature a migration instead of a UI change. Constrain the values in the datastore, constrain the journey in the interface.
+
+**The subtle one: what "independent" really means.** The requirement said reading status is independent of voice notes, quick notes and Visualize edits. The obvious reading — "don't let note activity change the flag" — was already free. The non-obvious half is the *reverse*: flipping the flag must not act like note activity. The book list is sorted by `last_edited`, and every other write path in this app dutifully bumps that timestamp. If marking a book Read had gone through the usual `updateCurrentBook`, finishing a book you last touched in March would have rocketed it to the top of your shelf. So `updateReadingStatus` is a deliberate exception that writes the column and *nothing else* — and the local-storage branch passes an object with `lastEdited` untouched. Independence is a two-way street, and the second direction is the one you only notice in production.
+
+**A layout micro-decision worth stealing:** the badge and the card's hover-revealed Edit/Delete buttons both want the top-right corner. Instead of shuffling them into a row (where the badge would visibly slide left as the buttons appeared), they're stacked in the same absolute position and cross-fade: the badge fades out exactly as the buttons fade in. Nothing moves. When two things compete for one spot, consider swapping them in place before you reach for a layout that accommodates both.
+
+**Setup note:** this needs `supabase/reading_status.sql` run in the Supabase dashboard. Until it is, the column doesn't exist and marking a book Read will fail (silently, into the console) — while the badge will still cheerfully show "Reading" for everything, because the client falls back to that default when the field is missing.
