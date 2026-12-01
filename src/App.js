@@ -162,6 +162,9 @@ const sortTimelineEvents = (events) =>
 // coordinates first (the actual place, like Google Maps), topped up with a
 // filename/description text search if the neighborhood is thin on photos.
 const CAROUSEL_MAX_IMAGES = 5;
+// Matches Bluetooth/headset microphones by their device label (AirPods, Beats, generic headsets)
+const HEADSET_MIC_RE = /airpods|beats|bluetooth|headset|headphone|buds|hands-free/i;
+
 const PHOTO_FILE_RE = /\.(jpe?g|png|webp|gif)$/i;
 
 const fetchWikimediaImages = async (name, lat, lng, max = CAROUSEL_MAX_IMAGES) => {
@@ -306,6 +309,9 @@ function AppContent() {
 
   // Voice recording states
   const [isRecording, setIsRecording] = useState(false);
+  // Label of the mic the current recording is actually using (e.g. "AirPods Pro"),
+  // shown while recording so a silent fallback to the phone mic is visible.
+  const [activeMicLabel, setActiveMicLabel] = useState('');
   const [transcript, setTranscript] = useState('');
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [modelLoadProgress, setModelLoadProgress] = useState(null);
@@ -970,9 +976,58 @@ function AppContent() {
     whisperWorkerRef.current.postMessage({ type: 'transcribe', audio: audioData });
   };
 
+  // Finds a Bluetooth/headset mic among the device's audio inputs. Labels are
+  // only filled in once mic permission has been granted, so before that this
+  // returns null and we fall back to whatever the browser picks.
+  const findHeadsetMic = async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return null;
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.find(d =>
+      d.kind === 'audioinput' &&
+      d.deviceId &&
+      d.deviceId !== 'default' &&
+      d.deviceId !== 'communications' &&
+      HEADSET_MIC_RE.test(d.label)
+    ) || null;
+  };
+
+  // A plain getUserMedia({ audio: true }) lets the browser choose the mic, and
+  // iOS Safari usually chooses the built-in one even with AirPods connected.
+  // So we ask for the headset mic by deviceId when one is present.
+  const openMicStream = async () => {
+    const headset = await findHeadsetMic();
+    if (headset) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: headset.deviceId } } });
+      } catch (err) {
+        // Device vanished (AirPods taken out) or deviceId went stale: fall through to default
+        console.warn('Headset mic unavailable, using default:', err);
+      }
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (headset) return stream; // already tried the headset and it failed
+
+    // First recording in this session: labels were hidden until permission was
+    // granted just now. Look again, and switch if the default isn't the headset.
+    const lateHeadset = await findHeadsetMic();
+    const currentId = stream.getAudioTracks()[0]?.getSettings?.().deviceId;
+    if (lateHeadset && lateHeadset.deviceId !== currentId) {
+      try {
+        const headsetStream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: lateHeadset.deviceId } } });
+        stream.getTracks().forEach(track => track.stop());
+        return headsetStream;
+      } catch (err) {
+        console.warn('Headset mic unavailable, using default:', err);
+      }
+    }
+    return stream;
+  };
+
   const startRecording = async (target = 'new', append = false) => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await openMicStream();
+      setActiveMicLabel(stream.getAudioTracks()[0]?.label || '');
       audioChunksRef.current = [];
       recordingTargetRef.current = target;
       isAppendingRef.current = append;
@@ -1698,6 +1753,9 @@ function AppContent() {
                     <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div>
                     <span className="text-sm font-medium text-red-500">Recording</span>
                   </div>
+                  {activeMicLabel && (
+                    <span className="text-xs opacity-60 truncate max-w-[8rem]">{activeMicLabel}</span>
+                  )}
                 </>
               ) : isTranscribing ? (
                 <div className="flex items-center gap-2">
@@ -2016,6 +2074,9 @@ function AppContent() {
                   <div className="flex items-center gap-2">
                     <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div>
                     <span className="text-sm font-medium text-red-500">Recording</span>
+                    {activeMicLabel && (
+                      <span className="text-xs opacity-60 truncate max-w-[8rem]">· {activeMicLabel}</span>
+                    )}
                   </div>
                   <button
                     onClick={stopRecording}

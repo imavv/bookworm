@@ -275,3 +275,20 @@ The "only long entries" clue is the giveaway, and it's a nice piece of deduction
 **A layout micro-decision worth stealing:** the badge and the card's hover-revealed Edit/Delete buttons both want the top-right corner. Instead of shuffling them into a row (where the badge would visibly slide left as the buttons appeared), they're stacked in the same absolute position and cross-fade: the badge fades out exactly as the buttons fade in. Nothing moves. When two things compete for one spot, consider swapping them in place before you reach for a layout that accommodates both.
 
 **Setup note:** this needs `supabase/reading_status.sql` run in the Supabase dashboard. Until it is, the column doesn't exist and marking a book Read will fail (silently, into the console) — while the badge will still cheerfully show "Reading" for everything, because the client falls back to that default when the field is missing.
+
+### 2026-12-01 — AirPods in your ears, iPhone mic on the job
+
+**The bug.** You'd record a note with AirPods in, and the transcript would come back full of café noise. The AirPods were connected, but the iPhone's own mic was doing the recording.
+
+**Why it happened.** `startRecording` asked the browser for `getUserMedia({ audio: true })`, which means "any microphone, you choose." That's like going into a restaurant and saying "whatever's good." iOS Safari usually serves the built-in mic, whatever is plugged in or paired. We never named the mic we wanted, so we got the house default.
+
+**The fix.**
+1. `findHeadsetMic()` lists the device's audio inputs (`enumerateDevices`) and picks one whose label looks like a headset (`AirPods`, `Beats`, `Bluetooth`, `headset`, `buds`, `hands-free`).
+2. `openMicStream()` asks for that exact mic by `deviceId`. One catch: browsers hide mic names until you've granted permission, so on the first recording of a session the list is anonymous. In that case we open the default mic first, which triggers the permission prompt, then look again. If a headset now shows up and it's not the one we got, we switch to it.
+3. While recording, the header now shows the active mic's name (e.g. "AirPods Pro"). If the app falls back to the iPhone mic, you'll see it right away instead of finding out from a messy transcript.
+
+**Trade-offs and pitfalls.**
+- *Matching by name is a guess.* A headset whose label doesn't match the regex gets skipped. The visible mic label is the safety net, and a manual mic picker is the natural next step if that happens.
+- *Asking by `exact` deviceId can fail* if the AirPods drop out between listing and opening. We catch that and fall back to the default mic, so a missing headset never blocks recording.
+- *A Bluetooth mic isn't automatically better.* AirPods' noise cancellation works on what *you hear*, not on what the mic sends. Their mics do filter voice for calls, but Bluetooth narrows the audio for two-way calls, roughly phone-line quality (16 kHz). Whisper downsamples to 16 kHz anyway, so little is lost. Still, in a quiet room the iPhone mic can beat the AirPods. The real gain is the mic sitting next to your mouth in noisy places.
+- *Lesson:* when a platform gives you "default" behaviour you can't see, make it visible. One line of UI showing the mic name turned an invisible bug into something you can check at a glance.
