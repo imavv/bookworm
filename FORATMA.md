@@ -292,3 +292,12 @@ The "only long entries" clue is the giveaway, and it's a nice piece of deduction
 - *Asking by `exact` deviceId can fail* if the AirPods drop out between listing and opening. We catch that and fall back to the default mic, so a missing headset never blocks recording.
 - *A Bluetooth mic isn't automatically better.* AirPods' noise cancellation works on what *you hear*, not on what the mic sends. Their mics do filter voice for calls, but Bluetooth narrows the audio for two-way calls, roughly phone-line quality (16 kHz). Whisper downsamples to 16 kHz anyway, so little is lost. Still, in a quiet room the iPhone mic can beat the AirPods. The real gain is the mic sitting next to your mouth in noisy places.
 - *Lesson:* when a platform gives you "default" behaviour you can't see, make it visible. One line of UI showing the mic name turned an invisible bug into something you can check at a glance.
+
+### 2026-12-15 — The README finally says what the app is
+
+**What changed.** `README.md` was still the Create React App template: two screens on `npm run eject` and not a word about books. It now opens with a plain-language overview (voice notes, summaries, quick notes, map, timeline), then a stack table, two Mermaid diagrams (one of the architecture, one showing a voice note going from mic to storage), the data model, and a short "run it locally" section. A secrets scan of the full git history came first, before the repo goes in front of an employer. It found nothing to remove.
+
+**Decisions and trade-offs.**
+- *Mermaid, not images.* GitHub draws Mermaid code blocks as diagrams, so they live as text next to the code and change in the same commit. The trade-off is less control over the layout than a hand-drawn picture.
+- *Stating the limits.* The README says outright that the map and timeline only save when you're signed in, and that summaries need WebGPU. A reader who finds a limit you hid trusts the rest less.
+- *Checked against the code, not memory.* The first draft said quick notes get summarized. `summarizeEntry` only runs on voice notes, so the README was corrected. A README that's out of date is worse than no README, because people believe it.
